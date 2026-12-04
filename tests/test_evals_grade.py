@@ -283,7 +283,7 @@ class TestEvalsGrade(unittest.TestCase):
         # prompt-lite.md の人間向け前置き(最初の --- まで)を取り除く
         stripped = run_cli.load_prompt_file(ROOT / 'prompt-lite.md')
         self.assertNotIn('以下をコピーして', stripped)
-        self.assertTrue(stripped.startswith('あなたは日本の医学論文'), stripped[:40])
+        self.assertTrue(stripped.startswith('## 目的と対象範囲'), stripped[:40])
 
         # 1件がタイムアウトしてもクラッシュせず、他の試行を最後まで完了させる
         with tempfile.TemporaryDirectory() as td:
@@ -353,7 +353,7 @@ class TestEvalsGrade(unittest.TestCase):
                 self.assertNotIn('以下をコピーして', run_cli.load_prompt_file(ROOT / 'prompt-lite.md'))
                 self.assertIn('--keep-prompt-header', err.getvalue())
                 self.assertIn('以下をコピーして', run_cli.load_prompt_file(ROOT / 'prompt-lite.md', keep_header=True))
-                self.assertTrue(run_cli.load_prompt_file(ROOT / 'prompt-verify.md').startswith('ある著者が'))
+                self.assertTrue(run_cli.load_prompt_file(ROOT / 'prompt-verify.md').startswith('## 目的と前提'))
 
     def test_timeout_stops_processes_started_by_the_cli(self):
         # ラッパー経由の CLI を模す: 親が、出力のパイプを引き継いだ子を起動して待つ。親だけ止めても子がパイプを握り続ける

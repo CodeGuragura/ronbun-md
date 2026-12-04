@@ -3,7 +3,7 @@
 
 使い方:
   python check_docx.py dump <file>                       段落ごとの本文出力(.docxは赤字下線・上付き・ハイライト可視化)
-  python check_docx.py diff <old> <new>                  段落単位の本文差分(最小修正の検証用)
+  python check_docx.py diff <old> <new> [--json]         段落単位の本文差分(最小修正・数値/DOI変動の検証用)
   python check_docx.py grep <file> <regex> [--all-parts] 本文全体(ラン跨ぎ連結)からの正規表現検索
   python check_docx.py lint <file> [--strict] [--json] [--verbose]
                                                          標準表記違反・表記ゆれ混在・文字数・引用連番・PII検知(.docx/.md/.txt対応)
@@ -14,7 +14,7 @@
                               [--figures-max N] [--figure-equiv N] [--count simple|half] [--abstract-only] [--strict]
                                                          投稿規定の上限(字数・文献数・図表数)との照合
   python check_docx.py dump <docx> --plain > rev.txt     修正用のテキスト(各行「[段落番号] 本文」)を書き出す
-  python check_docx.py redline <orig.docx> <rev.txt> <out.docx>
+  python check_docx.py redline <orig.docx> <rev.txt> <out.docx> [--scrub 語] [--scrub-file scrub.json]
                                                          修正を Word の変更履歴として書き出す(Word で承諾/元に戻す)
 """
 from __future__ import annotations  # Python 3.9 で `float | int` 型注釈を使うため
@@ -932,24 +932,73 @@ def cmd_dump(args):
             print(f'[{i}] {s}')
 
 
-def cmd_diff(args):
-    a, _ = load_plain_paragraphs(args.old)
-    b, _ = load_plain_paragraphs(args.new)
-    print(f'paragraphs: {len(a)} -> {len(b)}')
-    n = 0
+DIFF_NUM_RX = re.compile(r'(?<![A-Za-z0-9])\d+(?:[.,]\d+)?(?:\s*(?:%|℃|mg/d[Ll]|g/d[Ll]|ng/m[Ll]|U/[Ll]|mEq/[Ll]|mmHg|mm|cm|m|kg|mg|μg|ug|日|週|か月|カ月|ヶ月|年|歳|例|名))?')
+DIFF_DOI_RX = re.compile(r'10\.\d{4,9}/[^\s,;)\]}>」』、。]+')
+
+
+def compute_diff_report(old_path: str, new_path: str) -> dict:
+    a, _ = load_plain_paragraphs(old_path)
+    b, _ = load_plain_paragraphs(new_path)
+    blocks = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag == 'equal':
             continue
-        n += 1
-        print(f'===== {tag}: old[{i1}:{i2}] new[{j1}:{j2}]')
         o, w = '\n'.join(a[i1:i2]), '\n'.join(b[j1:j2])
+        segments = []
         for t, x1, x2, y1, y2 in difflib.SequenceMatcher(None, o, w, autojunk=False).get_opcodes():
             if t != 'equal':
-                ctx = o[max(0, x1 - 10):x1].replace('\n', '\\n')
-                old_seg = o[x1:x2].replace('\n', '\\n')
-                new_seg = w[y1:y2].replace('\n', '\\n')
-                print(f'  {t}: "{old_seg}" -> "{new_seg}" (after: {ctx})')
-    print(f'--- changed_blocks: {n}')
+                segments.append({
+                    'op': t,
+                    'old': o[x1:x2],
+                    'new': w[y1:y2],
+                    'context': o[max(0, x1 - 10):x1],
+                })
+        old_nums, new_nums = set(DIFF_NUM_RX.findall(o)), set(DIFF_NUM_RX.findall(w))
+        old_dois, new_dois = set(DIFF_DOI_RX.findall(o)), set(DIFF_DOI_RX.findall(w))
+        blocks.append({
+            'tag': tag,
+            'old_range': [i1, i2],
+            'new_range': [j1, j2],
+            'segments': segments,
+            'numeric_deltas': {
+                'removed': sorted(old_nums - new_nums),
+                'added': sorted(new_nums - old_nums),
+            },
+            'doi_deltas': {
+                'removed': sorted(old_dois - new_dois),
+                'added': sorted(new_dois - old_dois),
+            },
+        })
+    return {
+        'paragraphs_old': len(a),
+        'paragraphs_new': len(b),
+        'changed_block_count': len(blocks),
+        'blocks_with_numeric_delta': sum(
+            1 for blk in blocks if blk['numeric_deltas']['removed'] or blk['numeric_deltas']['added']
+        ),
+        'blocks_with_doi_delta': sum(
+            1 for blk in blocks if blk['doi_deltas']['removed'] or blk['doi_deltas']['added']
+        ),
+        'changed_blocks': blocks,
+    }
+
+
+def cmd_diff(args):
+    report = compute_diff_report(args.old, args.new)
+    if getattr(args, 'json', False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    print(f"paragraphs: {report['paragraphs_old']} -> {report['paragraphs_new']}")
+    for blk in report['changed_blocks']:
+        i1, i2 = blk['old_range']
+        j1, j2 = blk['new_range']
+        print(f"===== {blk['tag']}: old[{i1}:{i2}] new[{j1}:{j2}]")
+        for seg in blk['segments']:
+            ctx = seg['context'].replace('\n', '\\n')
+            old_seg = seg['old'].replace('\n', '\\n')
+            new_seg = seg['new'].replace('\n', '\\n')
+            print(f"  {seg['op']}: \"{old_seg}\" -> \"{new_seg}\" (after: {ctx})")
+    print(f"--- changed_blocks: {report['changed_block_count']}")
 
 
 def cmd_grep(args):
@@ -1604,9 +1653,32 @@ def find_scrub_leftovers(docx_path: str, words: list[str]) -> list[tuple[str, in
     return out
 
 
+def load_scrub_terms(cli_terms: list[str], scrub_file: str | None) -> list[str]:
+    """CLI の --scrub と --scrub-file (JSON 配列または {"scrub_terms": [...]}) を統合して返す。"""
+    words: list[str] = []
+    if scrub_file:
+        raw = json.loads(Path(scrub_file).read_text(encoding='utf-8'))
+        if isinstance(raw, list):
+            items = raw
+        elif isinstance(raw, dict) and isinstance(raw.get('scrub_terms'), list):
+            items = raw['scrub_terms']
+        else:
+            sys.exit('--scrub-file は文字列の JSON 配列、または {"scrub_terms": [...]} 形式にしてください。')
+        for x in items:
+            s = str(x).strip()
+            if s and s not in words:
+                words.append(s)
+    for x in cli_terms or []:
+        s = str(x).strip()
+        if s and s not in words:
+            words.append(s)
+    return words
+
+
 def cmd_redline(args):
     if Path(args.src).resolve() == Path(args.dst).resolve():
         sys.exit('入力と同じパスには書き出せません(原本が壊れます)。別の出力ファイル名を指定してください。')
+    scrub_words = load_scrub_terms(args.scrub, getattr(args, 'scrub_file', None))
     revised = parse_indexed_text(args.revised)
     if not revised:
         sys.exit('修正後テキストに「[段落番号] 本文」の行がありません。`dump --plain` の出力を編集して渡してください。')
@@ -1634,7 +1706,7 @@ def cmd_redline(args):
         if not simple:
             skipped.append({'paragraph': idx, 'reason': why, 'old': old_text, 'new': new_text})
             continue
-        a, d, u, expected_rejected = rewrite_paragraph_tracked(p, new_text, ids, args.author, date, args.scrub)
+        a, d, u, expected_rejected = rewrite_paragraph_tracked(p, new_text, ids, args.author, date, scrub_words)
         # 検算: すべて承諾すれば修正後、すべて元に戻せば元原稿(個人情報だけは伏せた状態)と一致すること
         if paragraph_plain(p) != new_text or paragraph_rejected_text(p) != expected_rejected:
             sys.exit(f'[{idx}] 変更履歴の検算に失敗しました。出力を中止します。')
@@ -1663,11 +1735,11 @@ def cmd_redline(args):
     for e in errors:
         print(f'[エラー] {e}')
     print(f'wrote: {args.dst}')
-    leftovers = find_scrub_leftovers(args.dst, args.scrub)
+    leftovers = find_scrub_leftovers(args.dst, scrub_words)
     for word, count, parts in leftovers:
         print(f'[警告] --scrub で渡した「{word}」が、書き出したファイルに {count} か所残っています({", ".join(parts)})。'
               '修正後テキストで伏せ忘れた箇所か、本文以外(ヘッダー・コメント・文書プロパティなど)にあります。伏せてからやり直してください。')
-    if args.scrub and not leftovers:
+    if scrub_words and not leftovers:
         print('--scrub で渡した語は、書き出したファイルに残っていません')
     if leftovers or (args.strict and (skipped or errors)):
         sys.exit(1)
@@ -1685,6 +1757,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser('diff', help='段落単位の本文差分')
     sp.add_argument('old')
     sp.add_argument('new')
+    sp.add_argument('--json', action='store_true', help='JSON形式で出力(数値・DOI変動の抽出付き)')
     sp.set_defaults(func=cmd_diff)
 
     sp = sub.add_parser('grep', help='正規表現検索')
@@ -1741,6 +1814,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument('--author', default='ronbun-md', help='変更履歴に記録する校閲者名')
     sp.add_argument('--scrub', action='append', default=[], metavar='文字列',
                     help='個人情報として伏せた元の文字列(氏名・施設名など)。これを含む変更は変更履歴に残さない。複数指定可')
+    sp.add_argument('--scrub-file', metavar='JSON',
+                    help='伏せた個人情報の JSON ファイル(文字列配列または {"scrub_terms": [...]})。--scrub と併用可')
     sp.add_argument('--strict', action='store_true', help='未反映の段落があれば終了コード1を返す')
     sp.set_defaults(func=cmd_redline)
 

@@ -1054,6 +1054,56 @@ class TestAiDraftShapes(unittest.TestCase):
         md_rule = next(r for r in res['rule_results'] if r['id'] == 'markdown_syntax')
         self.assertEqual(len(md_rule['hits']), 2)
 
+    def test_diff_json_reports_numeric_and_doi_deltas(self):
+        with tempfile.TemporaryDirectory() as td:
+            old_p = self._write(td, 'Hb 8.4 g/dL であった。\ndoi:10.1000/abc.1\n', 'old.txt')
+            new_p = self._write(td, 'Hb 9.2 g/dL であった。\ndoi:10.1000/abc.2\n', 'new.txt')
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                check_docx.cmd_diff(check_docx.build_parser().parse_args(['diff', old_p, new_p, '--json']))
+            payload = json.loads(buf.getvalue())
+        self.assertEqual(payload['changed_block_count'], 1)
+        self.assertEqual(payload['blocks_with_numeric_delta'], 1)
+        self.assertEqual(payload['blocks_with_doi_delta'], 1)
+        blk = payload['changed_blocks'][0]
+        self.assertIn('8.4 g/dL', blk['numeric_deltas']['removed'])
+        self.assertIn('9.2 g/dL', blk['numeric_deltas']['added'])
+        self.assertIn('10.1000/abc.1', blk['doi_deltas']['removed'])
+        self.assertIn('10.1000/abc.2', blk['doi_deltas']['added'])
+
+    def test_redline_scrub_file_removes_pii_from_tracked_changes_and_detects_leftovers(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'orig.docx'
+            dst_ok = Path(td) / 'out_ok.docx'
+            dst_ng = Path(td) / 'out_ng.docx'
+            rev_ok = Path(td) / 'rev_ok.txt'
+            rev_ng = Path(td) / 'rev_ng.txt'
+            scrub_json = Path(td) / 'scrub.json'
+
+            make_docx(
+                src,
+                f'<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>'
+                '<w:p><w:r><w:t>架空中央病院で73才の患者を診察した。</w:t></w:r></w:p>'
+                '</w:body></w:document>',
+            )
+            scrub_json.write_text(json.dumps({'scrub_terms': ['架空中央病院']}, ensure_ascii=False), encoding='utf-8')
+            rev_ok.write_text('[0] 他院で73歳の患者を診察した。\n', encoding='utf-8')
+            rev_ng.write_text('[0] 架空中央病院で73歳の患者を診察した。\n', encoding='utf-8')
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                check_docx.cmd_redline(check_docx.build_parser().parse_args([
+                    'redline', str(src), str(rev_ok), str(dst_ok), '--scrub-file', str(scrub_json)
+                ]))
+            self.assertEqual(check_docx.find_scrub_leftovers(str(dst_ok), ['架空中央病院']), [])
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    check_docx.cmd_redline(check_docx.build_parser().parse_args([
+                        'redline', str(src), str(rev_ng), str(dst_ng), '--scrub-file', str(scrub_json)
+                    ]))
+            self.assertEqual(cm.exception.code, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

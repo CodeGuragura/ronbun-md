@@ -7,11 +7,11 @@
 1. **書誌を記憶で補わない**: 欠けている著者・巻・頁・年・DOI を推測で埋めない。
 2. **スクリプトで照合する**（シェルとネットワークが使える場合。API キー不要）:
    ```bash
-   python <skill>/scripts/verify_citations.py lookup --pmid 33301246 --style vancouver --max-authors 6
-   python <skill>/scripts/verify_citations.py lookup --doi 10.1056/NEJMoa2035389 --style ama
-   python <skill>/scripts/verify_citations.py batch refs.txt --style jp-vancouver --max-authors 3
+   python <skill>/scripts/verify_citations.py lookup --pmid 33301246 --style vancouver --max-authors 6 --json
+   python <skill>/scripts/verify_citations.py lookup --doi 10.1056/NEJMoa2035389 --style ama --json
+   python <skill>/scripts/verify_citations.py batch refs.txt --style jp-vancouver --max-authors 3 --json
    ```
-   `batch` は1行1件（PMID・DOI・標題・引用文字列いずれも可、行頭の文献番号と Markdown のリンク記法は自動除去）。行内に PMID・DOI があれば検索より優先し、取得書誌を同じ行の記載と照合する。識別子のない英文は PubMed・Crossref、和文は J-STAGE、DOI は Crossref と JaLC（和文誌対応）を引く。
+   `batch` は1行1件（PMID・DOI・標題・引用文字列いずれも可、行頭の文献番号と Markdown のリンク記法は自動除去）。件数やステータス（`VERIFIED`/`CANDIDATE`/`NOT_FOUND`）の読み違いを防ぐため `--json` 出力を標準利用する（人間確認用に整形済み一覧だけ見たい場合は `--json` を外せる）。行内に PMID・DOI があれば検索より優先し、取得書誌を同じ行の記載と照合する。識別子のない英文は PubMed・Crossref、和文は J-STAGE、DOI は Crossref と JaLC（和文誌対応）を引く。
 3. **結果は3通り**:
    - **照合済み**: PMID/DOI で取得できた、または検索結果が標題・年・筆頭著者と一致した。
    - **候補・要確認**（`[候補・要確認: 理由]`）: 近い文献が出ただけで同一と確定できない（原稿側の誤記や別論文の可能性）。確認済みにしない。

@@ -2,12 +2,34 @@
 
 査読対応（Rebuttal）、原著・観察研究の統計監査、模擬査読（悪魔の代弁者）、投稿前チェック時に読む。下の `<skill>` は `SKILL.md` があるディレクトリを指す。
 
-## 1. 先祖返り・却下案再提案を防ぐ2つの管理メモ
+## 1. 先祖返り・却下案再提案を防ぐ2つの管理メモ（JSON 正本推奨）
 
-複数回の改訂では AI が以前の表現へ戻したり、著者が却下した提案を再提示しやすい。査読対応時は次の2つのメモを維持する。
+複数回の改訂では AI が以前の表現へ戻したり、著者が却下した提案を再提示しやすい。査読対応時は次の2つのメモを維持する。Python が使える環境では JSON ファイル（`fact_sheet.json` / `rebuttal_tracker.json`）を正本として管理すると、改訂後原稿からの数値・略語の脱落を `structured_io.py` で機械照合でき、Markdown への整形も自動化できる（チャット環境では下の Markdown 形式をそのまま使う）。
 
 ### A. 事実固定メモ（Clinical Fact Sheet）
 要約・本文・表・図説明・回答書の唯一の正本。
+
+- **JSON 正本（推奨・CLI/エージェント環境）**:
+```json
+{
+  "patient_or_cohort": "60歳代女性（匿名化済み）",
+  "timeline": ["20XX年X月初診", "初診3日前(発症)", "初診2日後(治療開始)", "初診14日後(退院)"],
+  "key_numbers": [
+    {"label": "Hb", "value": "8.4", "unit": "g/dL"},
+    {"label": "Cr", "value": "1.9", "unit": "mg/dL"}
+  ],
+  "ethics_and_consent": "文書同意取得済み（画像掲載含む）",
+  "abbreviations": [
+    {"abbr": "PSL", "full": "prednisolone"}
+  ]
+}
+```
+```bash
+python <skill>/scripts/structured_io.py check-facts fact_sheet.json <改訂原稿> --json
+python <skill>/scripts/structured_io.py render-facts fact_sheet.json
+```
+
+- **Markdown 形式（チャット環境・提示用）**:
 ```markdown
 ## Clinical Fact Sheet (正本)
 - 患者背景: [年代・性別、匿名化済み]
@@ -18,6 +40,27 @@
 ```
 
 ### B. 査読対応トラッカー（Reviewer Response Tracker）
+
+- **JSON 正本（推奨・CLI/エージェント環境）**:
+```json
+{
+  "items": [
+    {
+      "id": "R1-1",
+      "reviewer": "Rev 1",
+      "summary": "鑑別疾患の追加",
+      "action": "採用(考察第2段落へ2文追記)",
+      "location": "[要実測: Word PDF で確認]",
+      "rejected_or_locked": "追加検査は未施行のため推測は書かない"
+    }
+  ]
+}
+```
+```bash
+python <skill>/scripts/structured_io.py render-tracker rebuttal_tracker.json
+```
+
+- **Markdown 形式（チャット環境・提示用）**:
 ```markdown
 | ID | 査読者 | 指摘要約 | 対応方針(採用/反論/回答書のみ) | 改訂箇所(頁・行) | 却下・維持した判断(再提案禁止) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -98,8 +141,8 @@ We thank the reviewer for this insightful comment. [State the action clearly in 
 
 ### Word(.docx) の提出前監査・差分・赤字解除コマンド
 ```bash
-python <skill>/scripts/check_docx.py audit <原稿.docx> [--blind]
-python <skill>/scripts/check_docx.py diff <旧> <新>
+python <skill>/scripts/check_docx.py audit <原稿.docx> [--blind] --json
+python <skill>/scripts/check_docx.py diff <旧> <新> --json
 python <skill>/scripts/check_docx.py clean <入力.docx> <出力.docx>
 ```
 
