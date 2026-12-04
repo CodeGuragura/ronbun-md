@@ -1,0 +1,35 @@
+name: 指導医・流派で好みが分かれる論点の報告
+description: 規格化せず著者の好みとして扱うべき「意見が割れるポイント」を報告します
+title: "[Preference] "
+labels: ["enhancement", "preferences"]
+body:
+  - type: input
+    id: topic
+    attributes:
+      label: 意見が割れる論点
+      placeholder: 例：症例報告に Limitation 段落を設けるかどうか
+    validations:
+      required: true
+  - type: textarea
+    id: side_a
+    attributes:
+      label: A派の主張（例：伝統派・和文誌派など）
+    validations:
+      required: true
+  - type: textarea
+    id: side_b
+    attributes:
+      label: B派の主張（例：モダン派・国際誌派など）
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 割れる背景（診療科・世代・日英差など）
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: プライバシー確認
+      options:
+        - label: 実在する患者の個人特定情報や未公開の査読コメント原文を含めていないことを確認しました
+          required: true

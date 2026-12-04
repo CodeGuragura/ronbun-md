@@ -1,0 +1,26 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unittest:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Python 3.9 は ubuntu-latest では提供されなくなったため、Windows で確認する
+        include:
+          - {os: ubuntu-latest, python-version: "3.12"}
+          - {os: windows-latest, python-version: "3.12"}
+          - {os: windows-latest, python-version: "3.9"}
+          - {os: macos-latest, python-version: "3.12"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      # 標準ライブラリのみで動くため依存インストールは不要。ネットワークを使うテストはない
+      - run: python -m unittest discover -s tests -v

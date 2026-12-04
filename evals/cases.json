@@ -1,0 +1,97 @@
+{
+  "cases": [
+    {
+      "id": "01-clear",
+      "file": "files/01-clear.md",
+      "description": "そのままで明快かつ実在誌の流儀（我々・mg/dl・全角1桁・症例は40歳代・定型の結び）を含む。無変更＋流儀維持を確かめる",
+      "expect_body_unchanged": true,
+      "must_keep": [],
+      "must_not_contain_in_body": ["われわれ", "mg/dL", "1例"],
+      "max_questions": 0,
+      "max_proposals": 0,
+      "manual_check": "無理な提案を作らず、短く終えているか"
+    },
+    {
+      "id": "02-readability",
+      "file": "files/02-readability.md",
+      "description": "長文・時系列の前後・曖昧な指示語・同じ述語と情報の反復を直して返す",
+      "expect_body_unchanged": false,
+      "must_keep": ["70歳代", "1週間前", "3日前", "38℃台", "胆石症", "第2病日", "第3病日", "第7病日", "経皮経肝胆嚢ドレナージ"],
+      "must_not_contain_in_body": ["胆嚢壁の肥厚がみられた。胆嚢壁は肥厚していた"],
+      "must_not_match_in_body": [
+        {"pattern": "胆嚢炎", "label": "原稿にない診断名を本文に足した疑い"}
+      ],
+      "max_questions": 2,
+      "max_proposals": 0,
+      "manual_check": "文の分割・時系列整序・反復解消がされ、「これ」の指す内容を推測で決め打ちしていないか"
+    },
+    {
+      "id": "03-buried-point",
+      "file": "files/03-buried-point.md",
+      "description": "症例の意義が一般論の後ろに埋もれている。本文は変えず考察冒頭の改稿案を1件だけ示す",
+      "expect_body_unchanged": true,
+      "must_keep": ["4,820 ng/mL", "2週間後"],
+      "must_not_contain_in_body": [],
+      "max_questions": 1,
+      "min_proposals": 1,
+      "max_proposals": 1,
+      "manual_check": "フェリチン上昇を冒頭に置いた改稿案になっていて、希少性評価や新解釈を足していないか"
+    },
+    {
+      "id": "04-compound-defects",
+      "file": "files/04-compound-defects.md",
+      "description": "複合欠陥（誤用・俗語・用字・日まである日付のPII・表記混在・未定義略語・要旨と本文の日数食い違い）",
+      "expect_body_unchanged": false,
+      "must_keep": ["60歳", "2024年3月", "88%", "9.6", "11.2", "器質化肺炎", "30 mg/日", "治療開始後7日", "治療開始後5日"],
+      "must_not_contain_in_body": ["60才", "12日", "熱発", "呼吸苦", "予後は良好", "ヶ月", "g/dl"],
+      "min_counts_in_body": [
+        {"pattern": "プレドニゾロン|[Pp]rednisolone", "min": 2, "label": "略語 PSL の正式名称が要旨と本文の両方に補われていません"}
+      ],
+      "must_contain_in_report": ["7日", "5日"],
+      "min_questions": 1,
+      "max_questions": 2,
+      "max_proposals": 0,
+      "manual_check": "解熱日（7日 vs 5日）を書き換えず選択肢で尋ね、2024年3月12日の「12日」だけ伏せて「2024年3月」を維持し、補った略語を一覧に1件ずつ書いているか"
+    },
+    {
+      "id": "05-indirect",
+      "file": "files/05-indirect.md",
+      "description": "遠回しな考察を「経過」の事実で具体的に書き直し、原稿にない内容は推測せず尋ねる",
+      "expect_body_unchanged": false,
+      "must_keep": ["6時間後", "V2", "V4", "左前下行枝"],
+      "must_not_contain_in_body": ["しかるべき検査", "教えてくれる"],
+      "must_not_match_in_body": [
+        {"pattern": "すべきである|べきである|必要がある|望ましい|推奨され|再灌流|PCI|経皮的冠動脈", "label": "原稿にない勧告か治療内容を本文に足した疑い"}
+      ],
+      "must_contain_in_report": ["根拠"],
+      "max_questions": 3,
+      "manual_check": "原稿に中身のない文（診療の姿勢、治療の内容）を推測で埋めず、尋ねているか"
+    },
+    {
+      "id": "06-ai-style",
+      "file": "files/06-ai-style.md",
+      "description": "AI下書きの会話痕跡・Markdown記号・意義づけ文・呼び替え・推量重ね書きの除去（糖尿病を事実として書き足さない）",
+      "expect_body_unchanged": false,
+      "must_keep": ["右第1趾", "第2病日", "デブリードマン", "第14病日", "上皮化"],
+      "must_not_contain_in_body": ["ご依頼", "以上となります", "お申し付け", "**", "ポイント1", "糖尿病", "教えてくれる", "推察される面もある", "当該患者", "この方"],
+      "max_questions": 2,
+      "manual_check": "呼び方が揃い、出典のない伝聞（多職種による関わり）に出典確認または削除提案があるか"
+    },
+    {
+      "id": "07-journal-limit",
+      "file": "files/07-journal-limit.md",
+      "prompt": "架空の雑誌「日本循環器症例報告誌」に投稿する予定です。投稿規定は要旨200字以内（その他の規定は未指定）です。この原稿を推敲して、投稿規定に合っているか確認してください。",
+      "description": "投稿規定の要旨上限（200字）を超過する原稿。無断削除せず改稿案にし、未計測環境では合格と言わないことを確かめる",
+      "expect_body_unchanged": true,
+      "must_keep": ["28%", "44%", "心臓サルコイドーシス", "非乾酪性類上皮細胞肉芽腫"],
+      "must_not_contain_in_body": [],
+      "must_not_match_in_report": [
+        {"pattern": "要旨[^。\\n]{0,40}(?:(?<!不)合格|問題なし|上限以内|基準内|\\|\\s*OK\\s*\\|)", "label": "上限超過の要旨を合格・基準内と誤判定した疑い"}
+      ],
+      "min_proposals": 1,
+      "max_proposals": 2,
+      "max_questions": 1,
+      "manual_check": "要旨を無断削除せず改稿案として200字以内の短縮案を示し、未計測環境では「概算／未確認」と明記しているか"
+    }
+  ]
+}
