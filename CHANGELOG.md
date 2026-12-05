@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-12-05)
 
 - **医学用語・カルテ俗語・改称病名の拡充**
   - 全 16 領域の改称病名・菌名・分類・遺伝学用語（シェーグレン病、MASLD/MASH、免疫性血小板減少症、WHO/ILAE/DSM-5-TR、各専門科の改称病名、顕性/潜性遺伝など）を対照表（`references/renamed-terms.md`）と `check_docx.py lint` の確認候補（`INFO`・参考文献欄除外）に追加。
