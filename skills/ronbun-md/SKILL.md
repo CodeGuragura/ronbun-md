@@ -37,7 +37,7 @@ metadata:
 | 推敲（和文） | `references/editing-rules.md` | 下の「推敲の手順」の順に行う |
 | 推敲（英文・英文抄録） | `references/editing-rules-en.md` | 下の「推敲の手順」の順に行う（語数上限は `limits --count words --json`） |
 | 初稿執筆 | `references/editing-rules.md`、`references/preference-cards.md` | メモの事実だけで書く。不足情報は本文に `[要確認: …]` と残す |
-| 投稿先指定・`.docx`操作 | `references/docx-and-limits.md` | 公式規定確認→最終照合（最大3周）、`limits --json` 計測、`.docx` は `dump --plain` → `redline`（PII 伏せ時は `--scrub-file` / `--scrub`）で変更履歴出力 |
+| 投稿先指定・`.docx`操作 | `references/docx-and-limits.md` | 公式規定確認→最終照合（最大3周）、`limits --json` 計測、`.docx` は `dump --plain` → `redline --notes`（PII 伏せ時は `--scrub-file` / `--scrub`）で、変更履歴と修正理由のコメントを出力 |
 | 文献照合・整形 | `references/citation-styles.md` | `verify_citations.py ... --json` で照合し指定様式へ整形 |
 | 「念入りに」「見落としがないように」と頼まれた推敲 | 推敲の行のファイルに加えて `references/multi-pass.md` | 通常の推敲のあと、別文脈で整合点検（`audit_findings.json`）と最終検証（`verification_result.json`）を行い、確認済みの指摘だけを報告に加える（頼まれたときだけ。別文脈が使えない環境では同ファイルの4に従う） |
 | 査読・原著統計・投稿前チェック | `references/rebuttal-and-audit.md` | 事実固定メモ・トラッカー（JSON 正本可）を維持して回答書と最小修正、統計監査、報告基準・倫理・AI開示確認。`.docx` は `audit --json`/`diff --json`/`clean`（模擬査読は新規会話） |

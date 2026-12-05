@@ -1397,5 +1397,152 @@ class TestEnglishManuscriptSupport(unittest.TestCase):
         self.assertEqual([r for r in res['rule_results'] if r['id'] == 'outdated_en_terms' and r['hits']], [])
 
 
+class TestRedlineReadability(unittest.TestCase):
+    """変更履歴は著者が読める単位で入り、修正の理由は Word のコメントとして付く。"""
+
+    def _redline(self, doc_xml, revised, notes=None, extra_args=(), extra_parts=None):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        src, dst, rev = Path(td.name) / 'in.docx', Path(td.name) / 'out.docx', Path(td.name) / 'rev.txt'
+        make_docx(src, doc_xml, extra_parts)
+        rev.write_text(revised, encoding='utf-8')
+        argv = ['redline', str(src), str(rev), str(dst), *extra_args]
+        if notes is not None:
+            note_path = Path(td.name) / 'notes.txt'
+            note_path.write_text(notes, encoding='utf-8')
+            argv += ['--notes', str(note_path)]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            check_docx.cmd_redline(check_docx.build_parser().parse_args(argv))
+        with zipfile.ZipFile(dst) as z:
+            parts = {n: z.read(n).decode('utf-8') for n in z.namelist()}
+        root = check_docx.ET.fromstring(parts['word/document.xml'].encode('utf-8'))
+        return buf.getvalue(), parts, list(root.iter(f'{check_docx.W}p'))
+
+    @staticmethod
+    def _marks(p):
+        W = check_docx.W
+        dels = [''.join(t.text or '' for t in d.iter(f'{W}delText')) for d in p.iter(f'{W}del')]
+        ins = [''.join(t.text or '' for t in i.iter(f'{W}t')) for i in p.iter(f'{W}ins')]
+        return dels, ins
+
+    def test_changes_are_marked_by_word_not_by_character(self):
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p><w:r><w:t>接触皮膚炎様の反応である可能性が考えられている。夏季には著名に増悪した。</w:t></w:r></w:p>
+        </w:body></w:document>'''
+        _, _, ps = self._redline(doc, '[0] 接触皮膚炎様の反応である可能性が指摘されている。夏季には著明に増悪した。\n')
+        dels, ins = self._marks(ps[0])
+        # 文字単位だと「考えら→指摘さ」「名→明」になり、語の途中で切れて読めない
+        self.assertEqual(dels, ['考えられている', '著名'])
+        self.assertEqual(ins, ['指摘されている', '著明'])
+
+    def test_heavily_rewritten_sentence_is_replaced_as_a_whole_and_keeps_superscript(self):
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p>
+            <w:r><w:t>本例は稀である。入院後に抗菌薬を開始したところ速やかに解熱が得られたと報告されている</w:t></w:r>
+            <w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>1)</w:t></w:r>
+            <w:r><w:t>。退院した。</w:t></w:r>
+          </w:p>
+        </w:body></w:document>'''
+        new = '本例は稀である。抗菌薬の開始後、第3病日に解熱したとの報告がある1)。退院した。'
+        _, _, ps = self._redline(doc, f'[0] {new}\n')
+        dels, ins = self._marks(ps[0])
+        # 直した文だけが、文のまとまりで「削除＋挿入」になる(前後の文は変更なし)
+        self.assertEqual(dels, ['入院後に抗菌薬を開始したところ速やかに解熱が得られたと報告されている1)。'])
+        self.assertEqual(ins, ['抗菌薬の開始後、第3病日に解熱したとの報告がある1)。'])
+        self.assertEqual(check_docx.paragraph_plain(ps[0]), new)
+        # 挿入した文の中でも、引用番号の上付きは保たれる
+        W = check_docx.W
+        sup = [''.join(t.text or '' for t in r.iter(f'{W}t')) for r in ps[0].iter(f'{W}r')
+               if r.find(f'{W}rPr/{W}vertAlign') is not None and r.find(f'{W}t') is not None]
+        self.assertEqual(sup, ['1)'])
+
+    def test_single_small_fixes_in_a_long_sentence_stay_small(self):
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p><w:r><w:t>患者は60才の男性で、WBC 9,800/μL、CRP 2.0 mg/dl、AST 28 U/L であり、熱発はなかった。</w:t></w:r></w:p>
+        </w:body></w:document>'''
+        _, _, ps = self._redline(doc, '[0] 患者は60歳の男性で、WBC 9,800/μL、CRP 2.0 mg/dL、AST 28 U/L であり、発熱はなかった。\n')
+        dels, ins = self._marks(ps[0])
+        self.assertEqual(dels, ['才', 'dl', '熱発'])
+        self.assertEqual(ins, ['歳', 'dL', '発熱'])
+
+    def test_notes_become_word_comments_anchored_to_the_change(self):
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p><w:r><w:t>患者は50才の男性。熱発で受診した。</w:t></w:r></w:p>
+          <w:p><w:r><w:t>第10病日に退院した。</w:t></w:r></w:p>
+        </w:body></w:document>'''
+        ct = ('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+              '<Default Extension="xml" ContentType="application/xml"/></Types>')
+        notes = ('[0] 【修正1】50才 → 50歳（用字の誤り）\n'
+                 '[0] 【修正2】熱発 → 発熱（カルテ俗語）\n'
+                 '[1] 【質問1】要旨は第12病日です。どちらが正しいですか。\n')
+        out, parts, ps = self._redline(doc, '[0] 患者は50歳の男性。発熱で受診した。\n', notes,
+                                       extra_parts={'[Content_Types].xml': ct})
+        self.assertIn('コメント(修正の理由・著者への確認)を書き込みました: 3 件', out)
+        W = check_docx.W
+        comments = check_docx.ET.fromstring(parts['word/comments.xml'].encode('utf-8'))
+        texts = {c.get(f'{W}id'): ''.join(t.text or '' for t in c.iter(f'{W}t')) for c in comments}
+        self.assertEqual(sorted(texts.values()), ['【修正1】50才 → 50歳（用字の誤り）', '【修正2】熱発 → 発熱（カルテ俗語）',
+                                                  '【質問1】要旨は第12病日です。どちらが正しいですか。'])
+        # コメントの範囲・参照が本文にあり、comments.xml が文書につながっている
+        for cid in texts:
+            for tag in ('commentRangeStart', 'commentRangeEnd', 'commentReference'):
+                self.assertEqual(sum(1 for p in ps for e in p.iter(f'{W}{tag}') if e.get(f'{W}id') == cid), 1)
+        self.assertIn(check_docx.COMMENTS_REL_TYPE, parts['word/_rels/document.xml.rels'])
+        self.assertIn('/word/comments.xml', parts['[Content_Types].xml'])
+
+        def scope(p, cid):
+            # コメントの範囲に入っている変更(削除・挿入)の文字
+            inside, got = False, []
+            for child in p:
+                if child.tag == f'{W}commentRangeStart' and child.get(f'{W}id') == cid:
+                    inside = True
+                elif child.tag == f'{W}commentRangeEnd' and child.get(f'{W}id') == cid:
+                    inside = False
+                elif inside:
+                    got.append(''.join((t.text or '') for t in child.iter() if t.tag in (f'{W}t', f'{W}delText')))
+            return ''.join(got)
+
+        by_text = {v: k for k, v in texts.items()}
+        self.assertEqual(scope(ps[0], by_text['【修正1】50才 → 50歳（用字の誤り）']), '才歳')
+        self.assertEqual(scope(ps[0], by_text['【修正2】熱発 → 発熱（カルテ俗語）']), '熱発発熱')
+        # 変更のない段落への質問は段落全体に付き、本文は変わらない
+        self.assertEqual(scope(ps[1], by_text['【質問1】要旨は第12病日です。どちらが正しいですか。']), '第10病日に退院した。')
+        self.assertEqual(check_docx.paragraph_plain(ps[1]), '第10病日に退院した。')
+        self.assertEqual(check_docx.paragraph_rejected_text(ps[0]), '患者は50才の男性。熱発で受診した。')
+
+    def test_comment_text_never_carries_scrubbed_names_or_dates(self):
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p><w:r><w:t>2022年2月14日、山田太郎は港南中央病院から紹介された。</w:t></w:r></w:p>
+        </w:body></w:document>'''
+        notes = '[0] 【修正1】2022年2月14日、山田太郎は港南中央病院から紹介 → 2022年2月、患者は近医から紹介（個人情報を伏せた）\n'
+        out, parts, _ = self._redline(doc, '[0] 2022年2月、患者は近医から紹介された。\n', notes,
+                                      extra_args=['--scrub', '山田太郎', '--scrub', '港南中央病院'])
+        whole = ''.join(parts.values())
+        for word in ('山田太郎', '港南中央病院', '14日'):
+            self.assertNotIn(word, whole)
+        self.assertIn(check_docx.PII_MASK, parts['word/comments.xml'])
+        self.assertIn('--scrub で渡した語は、書き出したファイルに残っていません', out)
+
+    def test_existing_comments_are_kept_and_ids_do_not_collide(self):
+        W_NS = check_docx.W_NS
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p><w:commentRangeStart w:id="7"/><w:r><w:t>共著者のコメントがある段落。</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p>
+          <w:p><w:r><w:t>患者は50才の男性。</w:t></w:r></w:p>
+        </w:body></w:document>'''
+        existing = (f'<?xml version="1.0" encoding="UTF-8"?><w:comments xmlns:w="{W_NS}">'
+                    '<w:comment w:id="7" w:author="共著者"><w:p><w:r><w:t>要確認</w:t></w:r></w:p></w:comment></w:comments>')
+        rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="rId1" Type="{check_docx.COMMENTS_REL_TYPE}" Target="comments.xml"/></Relationships>')
+        _, parts, _ = self._redline(doc, '[1] 患者は50歳の男性。\n', '[1] 50才 → 50歳（用字の誤り）\n',
+                                    extra_parts={'word/comments.xml': existing, 'word/_rels/document.xml.rels': rels})
+        comments = check_docx.ET.fromstring(parts['word/comments.xml'].encode('utf-8'))
+        ids = [c.get(f'{check_docx.W}id') for c in comments]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        self.assertIn('7', ids)
+        self.assertEqual(parts['word/_rels/document.xml.rels'].count(check_docx.COMMENTS_REL_TYPE), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

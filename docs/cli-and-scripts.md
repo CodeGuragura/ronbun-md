@@ -21,8 +21,9 @@ python skills/ronbun-md/scripts/check_docx.py limits manuscript.docx --abstract-
 python skills/ronbun-md/scripts/check_docx.py limits manuscript_en.docx --count words --abstract-max 250 --main-max 3000 --refs-max 30 --figures-max 6 --json
 
 # 4. Word の変更履歴付き書き出し（伏せた個人情報があれば --scrub-file で残存検査）
+#    --notes には「[段落番号] 変更前 → 変更後（理由）」を1行ずつ書いたテキストを渡す（Word のコメントになる）
 python skills/ronbun-md/scripts/check_docx.py dump manuscript.docx --plain > revised.txt
-python skills/ronbun-md/scripts/check_docx.py redline manuscript.docx revised.txt manuscript_redline.docx --scrub-file scrub.json
+python skills/ronbun-md/scripts/check_docx.py redline manuscript.docx revised.txt manuscript_revised.docx --notes notes.txt --scrub-file scrub.json
 
 # 5. 改訂前後の差分検証（数値・DOI 変動抽出付き）・赤字下線の解除
 python skills/ronbun-md/scripts/check_docx.py diff old.docx new.docx --json

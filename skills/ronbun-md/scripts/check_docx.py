@@ -1582,21 +1582,113 @@ def paragraph_is_simple(p: ET.Element) -> tuple[bool, str]:
     return True, ''
 
 
-def merged_opcodes(a: str, b: str) -> list[tuple]:
-    """文字単位の差分を、読みやすい単位にまとめる(1字だけ一致して細切れになるのを防ぐ)。"""
-    raw = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
-    out = []
-    for i, (tag, i1, i2, j1, j2) in enumerate(raw):
-        short_equal = tag == 'equal' and (i2 - i1) < 2 and 0 < i < len(raw) - 1
+# 差分を取る単位(語のまとまり)。文字単位だと「考えら→指摘さ」のように語の途中で切れ、元の文も直した文も読めなくなる
+DIFF_TOKEN_RX = re.compile(
+    r"[A-Za-z][A-Za-z0-9'’\-]*"                # 英単語
+    r'|\d+(?:[.,]\d+)*'                         # 数値
+    r'|[一-鿿㐀-䶿々〇]+'        # 漢字の連なり
+    r'|[ぁ-ゖゝゞ]+'            # ひらがなの連なり
+    r'|[ァ-ヺー-ヾ]+'           # カタカナの連なり
+    r'|\s+'
+    r'|.',
+    re.DOTALL,
+)
+SENTENCE_END_CHARS = '。．！？!?\n'
+# 1文の中で直した箇所が複数あり、その合計がこの割合以上なら、文をまるごと「削除＋挿入」にする
+SENTENCE_REWRITE_RATIO = 0.4
+
+
+def _is_sentence_end(text: str, k: int) -> bool:
+    ch = text[k]
+    if ch in SENTENCE_END_CHARS:
+        return True
+    # 英文のピリオドは、後ろが空白か文末のときだけ文の終わりとみなす(2.0 や e.g. の途中で切らない)
+    return ch == '.' and (k + 1 == len(text) or text[k + 1].isspace())
+
+
+def diff_plan(a: str, b: str) -> tuple[list[tuple], list]:
+    """a→b の差分を、著者が読める単位にまとめて返す。
+
+    戻り値は (opcodes, origin)。opcodes は文字位置の (tag, i1, i2, j1, j2)(tag は equal / replace)。
+    origin[j] は、b の j 文字目が a のどの文字から来たか(変更された文字は None)で、挿入側の書式の引き継ぎに使う。
+
+    - 差分は語のまとまり(漢字・かな・英単語・数値)で取る。
+    - 1字だけ一致して細切れになる箇所はつなぐ(文の終わりはまたがない)。
+    - 1文の中で複数箇所を直し、その量が多いときは、文をまるごと置き換える(元の文が取り消し線で1つにまとまって読める)。
+    """
+    ta, tb = DIFF_TOKEN_RX.findall(a), DIFF_TOKEN_RX.findall(b)
+    oa, ob = [0], [0]
+    for t in ta:
+        oa.append(oa[-1] + len(t))
+    for t in tb:
+        ob.append(ob[-1] + len(t))
+    raw = [(tag, oa[i1], oa[i2], ob[j1], ob[j2])
+           for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes()]
+    origin: list = [None] * len(b)
+    for tag, i1, i2, j1, j2 in raw:
+        if tag == 'equal':
+            for k in range(j2 - j1):
+                origin[j1 + k] = i1 + k
+
+    # 1) 短い一致をはさんだ変更をつなぐ
+    merged: list[tuple] = []
+    for n, (tag, i1, i2, j1, j2) in enumerate(raw):
+        short_equal = (tag == 'equal' and (i2 - i1) < 2 and 0 < n < len(raw) - 1
+                       and not any(_is_sentence_end(a, k) for k in range(i1, i2)))
         if tag != 'equal' or short_equal:
-            if out and out[-1][0] != 'equal':
-                _, p1, _, q1, _ = out[-1]
-                out[-1] = ('replace', p1, i2, q1, j2)
+            if merged and merged[-1][0] != 'equal':
+                _, p1, _, q1, _ = merged[-1]
+                merged[-1] = ('replace', p1, i2, q1, j2)
             else:
-                out.append(('replace', i1, i2, j1, j2))
+                merged.append(('replace', i1, i2, j1, j2))
         else:
-            out.append((tag, i1, i2, j1, j2))
-    return out
+            merged.append((tag, i1, i2, j1, j2))
+
+    # 2) 一致している部分にある文の終わりで区切り、文ごとのまとまり(ブロック)にする
+    pieces: list[tuple] = []
+    for tag, i1, i2, j1, j2 in merged:
+        if tag != 'equal':
+            pieces.append((tag, i1, i2, j1, j2, False))
+            continue
+        start = i1
+        for k in range(i1, i2):
+            if _is_sentence_end(a, k):
+                pieces.append(('equal', start, k + 1, j1 + (start - i1), j1 + (k + 1 - i1), True))
+                start = k + 1
+        if start < i2:
+            pieces.append(('equal', start, i2, j1 + (start - i1), j2, False))
+
+    out: list[tuple] = []
+    block: list[tuple] = []
+
+    def flush():
+        if not block:
+            return
+        changes = [p for p in block if p[0] != 'equal']
+        changed = sum((p[2] - p[1]) + (p[4] - p[3]) for p in changes)
+        total = (block[-1][2] - block[0][1]) + (block[-1][4] - block[0][3])
+        if len(changes) >= 2 and total and changed / total >= SENTENCE_REWRITE_RATIO:
+            out.append(('replace', block[0][1], block[-1][2], block[0][3], block[-1][4]))
+        else:
+            for tag, i1, i2, j1, j2, _ in block:
+                if out and out[-1][0] == 'equal' and tag == 'equal':
+                    _, p1, _, q1, _ = out[-1]
+                    out[-1] = ('equal', p1, i2, q1, j2)
+                else:
+                    out.append((tag, i1, i2, j1, j2))
+        block.clear()
+
+    for piece in pieces:
+        block.append(piece)
+        if piece[5]:
+            flush()
+    flush()
+    return out, origin
+
+
+def merged_opcodes(a: str, b: str) -> list[tuple]:
+    """a→b の差分を、読みやすい単位にまとめた opcodes(`diff_plan` の前半)。"""
+    return diff_plan(a, b)[0]
 
 
 def _make_run(src_run, text: str, deleted: bool) -> ET.Element:
@@ -1697,28 +1789,201 @@ def rewrite_paragraph_tracked(p: ET.Element, new_text: str, ids, author: str, da
 
     new_children = [c for c in p if c.tag == f'{W}pPr']
     n_ins = n_del = 0
-    for tag, i1, i2, j1, j2 in merged_opcodes(base_text, new_text):
+    opcodes, origin = diff_plan(base_text, new_text)
+    chunks: list[dict] = []
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag == 'equal':
             new_children.extend(_runs_for(base_chars[i1:i2], runs, deleted=False))
             continue
+        chunk = {'old': (i1, i2), 'new': (j1, j2), 'elems': []}
         if i2 > i1:
             d = ET.Element(f'{W}del', {f'{W}id': str(next(ids)), f'{W}author': author, f'{W}date': date})
             d.extend(_runs_for(base_chars[i1:i2], runs, deleted=True))
             new_children.append(d)
+            chunk['elems'].append(d)
             n_del += 1
         if j2 > j1:
-            src = None
+            # 挿入する文字の書式: 元の文から変わっていない文字は元のランの書式(上付きの引用番号など)を保ち、
+            # 新しく入った文字は直前の文字(なければ挿入位置の文字)の書式を引き継ぐ
+            fallback = None
             if base_chars:
-                k = base_chars[i1 - 1][1] if i1 > 0 else base_chars[min(i1, len(base_chars) - 1)][1]
-                src = runs[k] if k is not None else None
+                fallback = base_chars[i1 - 1][1] if i1 > 0 else base_chars[min(i1, len(base_chars) - 1)][1]
+            ins_chars = []
+            for j in range(j1, j2):
+                k = origin[j]
+                run_idx = base_chars[k][1] if k is not None else fallback
+                ins_chars.append((new_text[j], run_idx))
+                if k is not None:
+                    fallback = run_idx
             ins = ET.Element(f'{W}ins', {f'{W}id': str(next(ids)), f'{W}author': author, f'{W}date': date})
-            ins.append(_make_run(src, new_text[j1:j2], deleted=False))
+            ins.extend(_runs_for(ins_chars, runs, deleted=False))
             new_children.append(ins)
+            chunk['elems'].append(ins)
             n_ins += 1
+        chunks.append(chunk)
     for c in list(p):
         p.remove(c)
     p.extend(new_children)
-    return n_ins, n_del, n_untracked, base_text
+    return n_ins, n_del, n_untracked, base_text, chunks
+
+
+NOTE_ARROW_RX = re.compile(r'^(?:【[^】]*】|\[[^\]]*\])?\s*(?P<old>.+?)\s*(?:→|⇒|->|=>)\s*(?P<new>.+?)\s*$', re.DOTALL)
+NOTE_REASON_TAIL_RX = re.compile(r'\s*[（(][^（()）]*[)）]\s*$')
+NOTE_NO_TEXT = {'削除', '削除した', '削る', 'removed', 'deleted', 'delete'}
+
+
+def _note_snippet(s: str) -> str:
+    """コメントの「変更前」「変更後」から、本文と照らすための文字列を取り出す(引用符・省略記号・末尾の理由を外す)。"""
+    s = NOTE_REASON_TAIL_RX.sub('', s.strip())
+    s = s.strip('「」『』"“”\'`')
+    for sep in ('…', '...', '〜', '～'):
+        if sep in s:
+            s = s.split(sep)[0]
+    return s.strip()
+
+
+def note_target_chunks(note: str, base_text: str, new_text: str, chunks: list[dict]) -> list[int]:
+    """コメントの文面(「変更前 → 変更後（理由）」)から、そのコメントが指す変更箇所を探す。
+
+    「変更前 → 変更後」の形でも場所が見つからなければ段落内のすべての変更箇所を指し、
+    その形でないコメントと変更のない段落へのコメントは空を返す(段落全体に付ける)。
+    """
+    first_line = note.splitlines()[0] if note else ''
+    m = NOTE_ARROW_RX.match(first_line)
+    if not m:
+        return []  # 「変更前 → 変更後」の形でないコメント(著者への質問など)は段落全体に付ける
+    if chunks:
+        cands = [(_note_snippet(m.group('old')), base_text, 'old'), (_note_snippet(m.group('new')), new_text, 'new')]
+        # 長いほうから探す(「AD」のような短い語は、別の語の一部に当たりやすい)
+        for snippet, text, key in sorted(cands, key=lambda c: -len(c[0])):
+            if len(snippet) < 1 or snippet in NOTE_NO_TEXT:
+                continue
+            pos = text.find(snippet)
+            if pos < 0:
+                continue
+            lo, hi = pos, pos + len(snippet)
+            hit = [n for n, c in enumerate(chunks)
+                   if (c[key][0] < hi and lo < c[key][1]) or (c[key][0] == c[key][1] and lo <= c[key][0] <= hi)]
+            if hit:
+                return hit
+    return list(range(len(chunks)))
+
+
+def attach_comments(p: ET.Element, notes: list[str], chunks: list[dict], base_text: str, new_text: str,
+                    ids) -> list[tuple[int, str]]:
+    """段落 p にコメントの範囲と参照を置く。(コメント番号, 文面) の一覧を返す。
+
+    変更箇所が分かるコメントはその変更箇所に、分からないコメントと変更のない段落へのコメントは段落全体に付ける。
+    """
+    out = []
+    for note in notes:
+        cid = next(ids)
+        children = list(p)
+        targets = note_target_chunks(note, base_text, new_text, chunks)
+        elems = [e for n in targets for e in chunks[n]['elems']]
+        start = ET.Element(f'{W}commentRangeStart', {f'{W}id': str(cid)})
+        end = ET.Element(f'{W}commentRangeEnd', {f'{W}id': str(cid)})
+        ref = ET.Element(f'{W}r')
+        ET.SubElement(ref, f'{W}commentReference', {f'{W}id': str(cid)})
+        if elems:
+            first, last = children.index(elems[0]), children.index(elems[-1])
+        else:
+            first = 1 if children and children[0].tag == f'{W}pPr' else 0
+            last = len(children) - 1
+        p.insert(last + 1, end)
+        p.insert(last + 2, ref)
+        p.insert(first, start)
+        out.append((cid, note))
+    return out
+
+
+def parse_indexed_notes(path: str) -> dict[int, list[str]]:
+    """コメント用のテキスト(各行「[段落番号] 文面」)を読む。同じ段落に複数行あれば、その数だけコメントになる。"""
+    out: dict[int, list[str]] = {}
+    unescape = {'\\': '\\', 'n': '\n', 't': '\t'}
+    for line in read_text_auto(path).splitlines():
+        m = re.match(r'^\[(\d+)\] ?(.*)$', line)
+        if m and m.group(2).strip():
+            text = re.sub(r'\\([\\nt])', lambda x: unescape[x.group(1)], m.group(2)).strip()
+            out.setdefault(int(m.group(1)), []).append(text)
+    return out
+
+
+COMMENTS_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml'
+COMMENTS_REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments'
+PII_MASK = '〔伏せた語〕'
+
+
+def mask_pii(text: str, scrub: list[str]) -> tuple[str, int]:
+    """コメントの文面から個人情報(機械検知できるものと --scrub の語)を伏せる。伏せた数も返す。"""
+    spans = sorted(pii_spans(text, scrub))
+    if not spans:
+        return text, 0
+    out, pos, n = [], 0, 0
+    for a, b in spans:
+        if a < pos:
+            continue
+        out.append(text[pos:a])
+        out.append(PII_MASK)
+        pos, n = b, n + 1
+    out.append(text[pos:])
+    return ''.join(out), n
+
+
+def build_comment_parts(parts: dict[str, bytes], comments: list[tuple[int, str]], author: str, date: str) -> dict[str, bytes]:
+    """コメントを書いた comments.xml と、それを文書につなぐ関係・Content_Types を作る(変更・追加するパーツだけ返す)。"""
+    from xml.sax.saxutils import escape, quoteattr
+
+    out: dict[str, bytes] = {}
+    rels_name = 'word/_rels/document.xml.rels'
+    rels = parts.get(rels_name, b'').decode('utf-8')
+    target = 'comments.xml'
+    m = re.search(r'<Relationship\b[^>]*Type="' + re.escape(COMMENTS_REL_TYPE) + r'"[^>]*>', rels)
+    if m:
+        t = re.search(r'Target="([^"]+)"', m.group(0))
+        if t:
+            target = t.group(1)
+    else:
+        used = {int(x) for x in re.findall(r'Id="rId(\d+)"', rels)}
+        rel = f'<Relationship Id="rId{max(used, default=0) + 1}" Type="{COMMENTS_REL_TYPE}" Target="comments.xml"/>'
+        if '</Relationships>' in rels:
+            rels = rels.replace('</Relationships>', rel + '</Relationships>')
+        else:
+            rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    + rel + '</Relationships>')
+        out[rels_name] = rels.encode('utf-8')
+    part_name = target.lstrip('/') if target.startswith('/') else 'word/' + target
+
+    existing = parts.get(part_name, b'').decode('utf-8')
+    prefix = 'w'
+    root_m = re.search(r'<(?:(\w+):)?comments\b[^>]*?(/?)>', existing)
+    if root_m:
+        prefix = root_m.group(1) or ''
+    q = (prefix + ':') if prefix else ''
+    items = []
+    for cid, text in comments:
+        paras = ''.join(
+            f'<{q}p><{q}r><{q}t xml:space="preserve">{escape(line)}</{q}t></{q}r></{q}p>'
+            for line in (text.split('\n') or [''])
+        )
+        items.append(f'<{q}comment {q}id="{cid}" {q}author={quoteattr(author)} {q}date="{date}" {q}initials="AI">{paras}</{q}comment>')
+    body = ''.join(items)
+    if root_m and root_m.group(2) == '/':
+        open_tag = root_m.group(0)[:-2] + '>'
+        existing = existing.replace(root_m.group(0), f'{open_tag}{body}</{q}comments>', 1)
+    elif root_m:
+        existing = existing.replace(f'</{q}comments>', f'{body}</{q}comments>', 1)
+    else:
+        existing = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    f'<w:comments xmlns:w="{W_NS}">{body}</w:comments>')
+    out[part_name] = existing.encode('utf-8')
+
+    ct = parts.get('[Content_Types].xml', b'').decode('utf-8')
+    if ct and f'PartName="/{part_name}"' not in ct and '</Types>' in ct:
+        ct = ct.replace('</Types>', f'<Override PartName="/{part_name}" ContentType="{COMMENTS_CONTENT_TYPE}"/></Types>')
+        out['[Content_Types].xml'] = ct.encode('utf-8')
+    return out
 
 
 def paragraph_rejected_text(p: ET.Element) -> str:
@@ -1818,18 +2083,39 @@ def cmd_redline(args):
     revised = parse_indexed_text(args.revised)
     if not revised:
         sys.exit('修正後テキストに「[段落番号] 本文」の行がありません。`dump --plain` の出力を編集して渡してください。')
+    notes = parse_indexed_notes(args.notes) if getattr(args, 'notes', None) else {}
     with zipfile.ZipFile(args.src, 'r') as z:
         xml_bytes = z.read('word/document.xml')
+        aux_parts = {name: z.read(name) for name in z.namelist()
+                     if name in ('[Content_Types].xml', 'word/_rels/document.xml.rels') or name.endswith('comments.xml')}
     _register_xml_namespaces(xml_bytes)
     root = ET.fromstring(xml_bytes)
     p_elems = body_paragraphs(root)
 
     used_ids = [int(v) for el in root.iter() for k, v in el.attrib.items() if k == f'{W}id' and v.isdigit()]
+    for name, data in aux_parts.items():
+        if name.endswith('comments.xml'):
+            used_ids.extend(int(v) for v in re.findall(r'\bid="(\d+)"', data.decode('utf-8', 'replace')))
     ids = iter(range(max(used_ids, default=0) + 1, 10 ** 9))
     date = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
-    changed = n_ins = n_del = n_untracked = 0
+    changed = n_ins = n_del = n_untracked = n_masked = 0
     skipped, errors = [], []
+    comments: list[tuple[int, str]] = []
+
+    def add_comments(idx, p, chunks, base_text, new_text):
+        nonlocal n_masked
+        texts = []
+        for note in notes.pop(idx, []):
+            masked, n = mask_pii(note, scrub_words)
+            n_masked += n
+            texts.append(masked)
+        if texts:
+            before = paragraph_plain(p)
+            comments.extend(attach_comments(p, texts, chunks, base_text, new_text, ids))
+            if paragraph_plain(p) != before:
+                sys.exit(f'[{idx}] コメントの書き込みで本文が変わりました。出力を中止します。')
+
     for idx, new_text in sorted(revised.items()):
         if idx >= len(p_elems):
             errors.append(f'[{idx}] 段落番号が原稿の範囲外です(原稿は 0〜{len(p_elems) - 1})')
@@ -1842,23 +2128,41 @@ def cmd_redline(args):
         if not simple:
             skipped.append({'paragraph': idx, 'reason': why, 'old': old_text, 'new': new_text})
             continue
-        a, d, u, expected_rejected = rewrite_paragraph_tracked(p, new_text, ids, args.author, date, scrub_words)
+        a, d, u, expected_rejected, chunks = rewrite_paragraph_tracked(p, new_text, ids, args.author, date, scrub_words)
         # 検算: すべて承諾すれば修正後、すべて元に戻せば元原稿(個人情報だけは伏せた状態)と一致すること
         if paragraph_plain(p) != new_text or paragraph_rejected_text(p) != expected_rejected:
             sys.exit(f'[{idx}] 変更履歴の検算に失敗しました。出力を中止します。')
+        add_comments(idx, p, chunks, expected_rejected, new_text)
         changed += 1
         n_ins += a
         n_del += d
         n_untracked += u
+    # 本文を書き換えなかった段落へのコメント(著者への質問や、手作業で反映してもらう箇所)は段落全体に付ける
+    for idx in sorted(notes):
+        if idx >= len(p_elems):
+            errors.append(f'[{idx}] コメントの段落番号が原稿の範囲外です(原稿は 0〜{len(p_elems) - 1})')
+            continue
+        add_comments(idx, p_elems[idx], [], '', '')
+    overrides = build_comment_parts(aux_parts, comments, args.author, date) if comments else {}
 
     with zipfile.ZipFile(args.src, 'r') as zin, zipfile.ZipFile(args.dst, 'w', zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
             data = zin.read(info.filename)
             if info.filename == 'word/document.xml':
                 data = serialize_document(root, xml_bytes.decode('utf-8'))
+            elif info.filename in overrides:
+                data = overrides.pop(info.filename)
             zout.writestr(info, data, zipfile.ZIP_DEFLATED)
+        for name, data in overrides.items():
+            zout.writestr(name, data, zipfile.ZIP_DEFLATED)
 
     print(f'変更履歴を書き込んだ段落: {changed} (挿入 {n_ins} / 削除 {n_del})')
+    if comments:
+        print(f'コメント(修正の理由・著者への確認)を書き込みました: {len(comments)} 件')
+        if n_masked:
+            print(f'コメントの文面にあった個人情報 {n_masked} か所は「{PII_MASK}」に置き換えました')
+    elif getattr(args, 'notes', None):
+        print('コメント: 0 件(--notes のファイルに「[段落番号] 文面」の行がありません)')
     if n_untracked:
         print('検算: すべて承諾 → 修正後テキストと一致 / すべて元に戻す → 元原稿(個人情報のみ伏せた状態)と一致')
         print(f'個人情報に当たる {n_untracked} か所は、変更履歴に残さず直接置き換えました(置き換えた箇所の元の文字は、削除の履歴にも残っていません)')
@@ -1952,6 +2256,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument('revised', help='修正後テキスト(`dump --plain` の出力を編集したもの。変更した段落だけでよい)')
     sp.add_argument('dst', help='出力する .docx')
     sp.add_argument('--author', default='ronbun-md', help='変更履歴に記録する校閲者名')
+    sp.add_argument('--notes', metavar='TXT',
+                    help='Word のコメントとして付ける文面(各行「[段落番号] 文面」。修正の理由は「変更前 → 変更後（理由）」の形で'
+                         '書くと、その変更箇所に付く。変更のない段落に書けば段落全体に付く)')
     sp.add_argument('--scrub', action='append', default=[], metavar='文字列',
                     help='個人情報として伏せた元の文字列(氏名・施設名など)。これを含む変更は変更履歴に残さない。複数指定可')
     sp.add_argument('--scrub-file', metavar='JSON',
