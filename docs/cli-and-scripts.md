@@ -55,6 +55,7 @@ python skills/ronbun-md/scripts/structured_io.py render-tracker rebuttal_tracker
 │   ├── SKILL.md                            # スキル本体（安全条件・基本方針・手順・報告形式）
 │   ├── references/
 │   │   ├── editing-rules.md                # 推敲ルール集（誤り・表記統一・略語・AI臭・確認点）
+│   │   ├── renamed-terms.md                # 16領域の改称病名・菌名・分類・遺伝学用語対照表
 │   │   ├── docx-and-limits.md              # 投稿規定確認・上限照合・Word変更履歴・Python案内
 │   │   ├── preference-cards.md             # 既定値・流派差・初稿執筆時の作法
 │   │   ├── citation-styles.md              # 参考文献の照合手順・様式

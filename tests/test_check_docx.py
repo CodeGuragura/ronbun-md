@@ -1105,5 +1105,166 @@ class TestAiDraftShapes(unittest.TestCase):
             self.assertEqual(cm.exception.code, 1)
 
 
+class TestMedicalTerminologyAndRenamedDiseases(unittest.TestCase):
+    """医学用語の誤変換・カルテ俗語・用字・16領域の改称病名・混在統一の陽性/陰性回帰テスト。"""
+
+    def _hits(self, rule_id: str, text: str) -> list:
+        rule = next(r for r in check_docx.LINT_RULES if r[0] == rule_id)
+        return [m.group(0) for m in check_docx.iter_rule_hits(rule, text)]
+
+    def test_medical_ime_typos_and_exclusions(self):
+        # 陽性: 確実な IME 誤変換
+        self.assertEqual(
+            self._hits('typo_medical_ime', '既応歴あり。擬陰性・擬陽性、腫張、穿口、血種、浮種、瀕回を認めた。'),
+            ['既応', '擬陰性', '擬陽性', '腫張', '穿口', '血種', '浮種', '瀕回'],
+        )
+        self.assertEqual(
+            self._hits('typo_taisho_control', '症例対象研究でプラセボ対象群と対象群を比較した。'),
+            ['症例対象研究', 'プラセボ対象', '対象群'],
+        )
+        self.assertEqual(
+            self._hits('typo_yui_stat', '両群間に優位差があり、統計学的に優位かつ優位に高値であった。'),
+            ['優位差', '統計学的に優位', '優位に高'],
+        )
+        self.assertEqual(self._hits('cand_shiko_try', '生検を試行し、その後手術を試行した。'), ['生検を試行', '手術を試行'])
+
+        # 陰性: 正当な用法は誤検知しない
+        self.assertEqual(self._hits('typo_medical_ime', '既往歴あり。偽陰性・偽陽性、腫脹、穿孔、血腫、浮腫、頻回。'), [])
+        self.assertEqual(self._hits('typo_taisho_control', '調査対象および解析対象群、研究対象群、スクリーニング対象群とした。'), [])
+        self.assertEqual(self._hits('typo_yui_stat', '両群間に有意差があり、治療戦略上優位に立つと考えられた。'), [])
+        self.assertEqual(self._hits('cand_shiko_try', '生検を施行し、試行錯誤のうえ手順を整えた。'), [])
+
+    def test_clinical_slang_seishoku_and_antibiotic_with_exclusions(self):
+        # 陽性: 病棟・カルテ俗語
+        self.assertEqual(
+            self._hits('chart_slang_clinical',
+                       '血ガスとAガスを測定し、サチュ低下・バイタル不安定のためルート確保とワンショット投与後にムンテラを行い、オペ室へ搬送した。'),
+            ['血ガス', 'Aガス', 'サチュ', 'バイタル', 'ルート確保', 'ワンショット', 'ムンテラ', 'オペ'],
+        )
+        self.assertEqual(
+            self._hits('chart_slang_clinical', '胃カメラと大腸カメラ、マーゲン挿入、デクビ形成、タキる、ステる、エント予定。'),
+            ['胃カメラ', '大腸カメラ', 'マーゲン', 'デクビ', 'タキる', 'ステる', 'エント'],
+        )
+        self.assertEqual(self._hits('chart_slang_seishoku', '生食 500 mL を点滴静注した。'), ['生食'])
+        self.assertEqual(self._hits('antibiotic_word', '入院後に抗生剤を開始した。'), ['抗生剤'])
+
+        # 陰性: 正当な語・食品の生食・直接引用は除外
+        self.assertEqual(
+            self._hits('chart_slang_clinical',
+                       'バイタルサインは安定していた。オペレーターが投与ルートを確認し、エントリー基準とエントロピーを解析した。ステロイドを開始した。'),
+            [],
+        )
+        self.assertEqual(self._hits('chart_slang_clinical', '患者は「胃カメラを飲んだ」「オペが怖い」と述べた。'), [])
+        self.assertEqual(self._hits('chart_slang', '患者は「呼吸苦と鼻水がつらい」と訴えた。'), [])
+        self.assertEqual(
+            self._hits('chart_slang_seishoku', '鶏肉の生食、魚介類の生食後、生食用カキ、生食歴あり、生食による感染。'),
+            [],
+        )
+        self.assertEqual(self._hits('antibiotic_word', '抗菌薬を開始した。患者は「抗生剤を飲んだ」と述べた。'), [])
+
+    def test_kanji_medical_typos_and_shinshutsu(self):
+        self.assertEqual(self._hits('kanji_medical_typo', '心筋硬塞、偏平上皮癌、褥創を認めた。'), ['硬塞', '偏平', '褥創'])
+        self.assertEqual(self._hits('kanji_medical_typo', '心筋梗塞、扁平上皮癌、褥瘡を認めた。'), [])
+        self.assertEqual(self._hits('cand_shinshutsu', '創部から浸出液を認めた。'), ['浸出液'])
+        self.assertEqual(self._hits('cand_shinshutsu', '創部から滲出液を認めた。'), [])
+
+    def test_outdated_renamed_terms_across_major_and_minor_specialties(self):
+        # 膠原病・血管炎
+        self.assertEqual(
+            self._hits('outdated_rheum_vasc',
+                       'シェーグレン症候群、関節症性乾癬、Wegener肉芽腫症、Churg-Strauss症候群、Henoch-Schönlein紫斑病、側頭動脈炎。'),
+            ['シェーグレン症候群', '関節症性乾癬', 'Wegener肉芽腫症', 'Churg-Strauss症候群', 'Henoch-Schönlein紫斑病', '側頭動脈炎'],
+        )
+        self.assertEqual(self._hits('outdated_rheum_vasc', 'シェーグレン病、乾癬性関節炎、成人Still病、多発血管炎性肉芽腫症。'), [])
+
+        # 肝・消化器・血液・腎・代謝
+        self.assertEqual(
+            self._hits('outdated_gi_heme_metab',
+                       'NAFLD、NASH、原発性胆汁性肝硬変、SSA/P、特発性血小板減少性紫斑病、骨髄異形成症候群、糖尿病性腎臓病、急性腎不全。'),
+            ['NAFLD', 'NASH', '原発性胆汁性肝硬変', 'SSA/P', '特発性血小板減少性紫斑病', '骨髄異形成症候群', '糖尿病性腎臓病', '急性腎不全'],
+        )
+        # 皮膚科 PIH（炎症後色素沈着）等での誤爆がないこと
+        self.assertEqual(self._hits('outdated_gi_heme_metab', 'MASLD、MASH、免疫性血小板減少症、骨髄異形成腫瘍、PIH（炎症後色素沈着）。'), [])
+
+        # 感染症・微生物
+        self.assertEqual(
+            self._hits('outdated_infection',
+                       'サル痘、非定型抗酸菌症、カリニ肺炎、Clostridium difficile、Propionibacterium acnes、Candida glabrata。'),
+            ['サル痘', '非定型抗酸菌', 'カリニ肺炎', 'Clostridium difficile', 'Propionibacterium acnes', 'Candida glabrata'],
+        )
+        self.assertEqual(self._hits('outdated_infection', 'エムポックス、非結核性抗酸菌症、Clostridioides difficile、Cutibacterium acnes。'), [])
+
+        # 脳神経・精神科
+        self.assertEqual(
+            self._hits('outdated_neuro_psych',
+                       '退形成性星細胞腫、複雑部分発作、オリーブ橋小脳萎縮症、双極性障害、神経性食思不振症。'),
+            ['退形成性星細胞腫', '複雑部分発作', 'オリーブ橋小脳萎縮症', '双極性障害', '神経性食思不振症'],
+        )
+        # 症状語「食思不振」自体は誤検知しない
+        self.assertEqual(self._hits('outdated_neuro_psych', '食思不振を主訴に来院した。焦点意識減損発作、多系統萎縮症、双極症、神経性やせ症。'), [])
+
+        # 呼吸器・循環器・救急
+        self.assertEqual(
+            self._hits('outdated_resp_cardio',
+                       '慢性過敏性肺炎、BOOP、細気管支肺胞上皮癌、解離性大動脈瘤、慢性心房細動、重症敗血症。'),
+            ['慢性過敏性肺炎', 'BOOP', '細気管支肺胞上皮癌', '解離性大動脈瘤', '慢性心房細動', '重症敗血症'],
+        )
+        self.assertEqual(self._hits('outdated_resp_cardio', '線維性過敏性肺炎、器質化肺炎、大動脈解離、持続性心房細動、敗血症性ショック。'), [])
+
+        # マイナー・専門科（産婦・泌尿・眼・耳鼻・皮膚形成・整形・小児・口腔・麻酔・放射線）
+        self.assertEqual(
+            self._hits('outdated_minor_specialties',
+                       '子宮外妊娠、胎児仮死、移行上皮癌、副睾丸炎、糖尿病性網膜症、扁桃腺、いちご状血管腫、先天性股関節脱臼、West症候群、未熟児、BRONJ、造影剤腎症。'),
+            ['子宮外妊娠', '胎児仮死', '移行上皮癌', '副睾丸炎', '糖尿病性網膜症', '扁桃腺', 'いちご状血管腫', '先天性股関節脱臼', 'West症候群', '未熟児', 'BRONJ', '造影剤腎症'],
+        )
+        # 「未熟児網膜症」は現行名称のため除外される
+        self.assertEqual(
+            self._hits('outdated_minor_specialties',
+                       '異所性妊娠、尿路上皮癌、精巣上体炎、糖尿病網膜症、口蓋扁桃、乳児血管腫、発育性股関節形成不全、未熟児網膜症、MRONJ。'),
+            [],
+        )
+
+        # 遺伝学
+        self.assertEqual(self._hits('outdated_genetics', '常染色体優性遺伝および劣性遺伝を示す。'), ['優性遺伝', '劣性遺伝'])
+        self.assertEqual(self._hits('outdated_genetics', '常染色体顕性遺伝および潜性遺伝を示す。'), [])
+
+    def test_outdated_terms_in_reference_list_are_skipped(self):
+        text = '\n'.join([
+            '要旨',
+            'シェーグレン病の1例を報告する。',
+            '文献',
+            '1. Sato I. Clinical features of シェーグレン症候群 and NAFLD. J Med. 2010;1:1-5.',
+            '2. Tanaka H. Case of Clostridium difficile and 子宮外妊娠. J Med. 2012;2:6-9.',
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'refs_only_outdated.txt'
+            p.write_text(text, encoding='utf-8')
+            res = check_docx.run_lint_analysis(str(p))
+        outdated_hits = [r for r in res['rule_results'] if r['id'].startswith('outdated_') and r['hits']]
+        self.assertEqual(outdated_hits, [])
+
+    def test_new_mix_groups_detect_only_when_mixed(self):
+        mixed_text = (
+            '鼠径部と鼠蹊部。前十字靱帯と靭帯。胆嚢と胆囊。'
+            '痙攣とけいれん。嚥下とえん下。壊死とえ死。'
+            'リハビリテーションとリハビリを行った。'
+        )
+        consistent_text = (
+            '鼠径部。前十字靱帯。胆嚢。痙攣。嚥下。壊死。リハビリテーションを行った。'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p_mix = Path(td) / 'mix.txt'
+            p_ok = Path(td) / 'ok.txt'
+            p_mix.write_text(mixed_text, encoding='utf-8')
+            p_ok.write_text(consistent_text, encoding='utf-8')
+            res_mix = check_docx.run_lint_analysis(str(p_mix))
+            res_ok = check_docx.run_lint_analysis(str(p_ok))
+
+        mix_ids = {m['id'] for m in res_mix['mix_results'] if m['mixed']}
+        expected = {'mix_sokei', 'mix_jintai', 'mix_nou', 'mix_keiren', 'mix_enge', 'mix_eshi', 'mix_rehab'}
+        self.assertTrue(expected.issubset(mix_ids), mix_ids)
+        self.assertEqual([m['id'] for m in res_ok['mix_results'] if m['mixed']], [])
+
+
 if __name__ == '__main__':
     unittest.main()
