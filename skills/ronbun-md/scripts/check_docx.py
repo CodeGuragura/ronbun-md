@@ -1631,6 +1631,14 @@ def diff_plan(a: str, b: str) -> tuple[list[tuple], list]:
             k = 0
             while (i1 + k < i2 and j1 + k < j2 and a[i1 + k] == b[j1 + k] and 'ぁ' <= a[i1 + k] <= 'ゖ'):
                 k += 1
+
+            def mid_word(pos_a: int, pos_b: int) -> bool:
+                # 両側とも続きがひらがななら、語の途中(「であ|り」「であ|った」)なので、そこでは切らない
+                return (pos_a < i2 and 'ぁ' <= a[pos_a] <= 'ゖ'
+                        and pos_b < j2 and 'ぁ' <= b[pos_b] <= 'ゖ')
+
+            while k and mid_word(i1 + k, j1 + k):
+                k -= 1
             if k:
                 if raw and raw[-1][0] == 'equal':
                     _, p1, _, q1, _ = raw[-1]
