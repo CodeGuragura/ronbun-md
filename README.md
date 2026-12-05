@@ -180,6 +180,6 @@ Word の変更履歴付きファイルは、Word の「校閲」タブから 1 �
 ## 詳細資料・開発者向け情報
 
 - **既知の課題と限界**: まだ直せていない動作、使う AI による結果の違い、検証の限界は [docs/known-issues.md](docs/known-issues.md) にまとめています。
-- **ルール本体と設計の背景**: 推敲ルール一覧は [skills/ronbun-md/references/editing-rules.md](skills/ronbun-md/references/editing-rules.md)、根拠や比較実験の記録は [docs/design-notes.md](docs/design-notes.md) をご覧ください。
+- **ルール本体**: 推敲ルール一覧は [skills/ronbun-md/references/editing-rules.md](skills/ronbun-md/references/editing-rules.md)（英文は [editing-rules-en.md](skills/ronbun-md/references/editing-rules-en.md)）、改称病名の対照表は [renamed-terms.md](skills/ronbun-md/references/renamed-terms.md) をご覧ください。
 - **スクリプトの単体実行・ファイル構成**: Python コマンドの使い方とリポジトリ構成は [docs/cli-and-scripts.md](docs/cli-and-scripts.md) に分けています。
 - **改善への協力**: 誤用ルールの追加、流派で分かれる論点、診療科別モジュール、スクリプト改善の提案は Issues / Pull Request で受け付けています（[CONTRIBUTING.md](CONTRIBUTING.md)）。

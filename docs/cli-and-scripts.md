@@ -72,7 +72,6 @@ python skills/ronbun-md/scripts/structured_io.py render-tracker rebuttal_tracker
 │       └── structured_io.py                # 念入り点検・査読管理メモの JSON 検証・照合・整形
 ├── docs/
 │   ├── cli-and-scripts.md                  # 本ファイル（スクリプト単体実行・ファイル構成）
-│   ├── design-notes.md                     # 設計の根拠・出典・検証履歴
 │   ├── known-issues.md                     # 既知の課題と検証の限界
 │   └── images/                             # 手順説明用の画面キャプチャ
 ├── evals/                                  # 編集方針の検証見本・自動採点・CLI ランナー
