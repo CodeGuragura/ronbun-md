@@ -1543,6 +1543,64 @@ class TestRedlineReadability(unittest.TestCase):
         self.assertIn('7', ids)
         self.assertEqual(parts['word/_rels/document.xml.rels'].count(check_docx.COMMENTS_REL_TYPE), 1)
 
+    def test_comments_point_at_the_quoted_phrase_not_the_whole_paragraph(self):
+        doc = f'''<?xml version="1.0" encoding="UTF-8"?><w:document {DOC_NS}><w:body>
+          <w:p><w:r><w:t>入院後経過：抗菌薬を開始し第5病日に解熱、</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>第12病日に退院</w:t></w:r><w:r><w:t>した。その後の外来でも再燃を認めていない。</w:t></w:r></w:p>
+          <w:p><w:r><w:t>現病歴：2023年5月12日、港南中央病院を受診し当科へ紹介された。</w:t></w:r></w:p>
+        </w:body></w:document>'''
+        notes = ('[0] 【質問1】要旨は第10病日、ここは「第12病日」です。どちらが正しいですか。\n'
+                 '[0] 【質問2】外来での観察期間を追記できますか。\n'
+                 '[1] 【修正1】受診日の日と施設名を伏せ、「2023年5月、近医」とした（個人情報の保護）\n')
+        _, parts, ps = self._redline(doc, '[1] 現病歴：2023年5月、近医を受診し当科へ紹介された。\n', notes,
+                                     extra_args=['--scrub', '港南中央病院'])
+        W = check_docx.W
+        comments = check_docx.ET.fromstring(parts['word/comments.xml'].encode('utf-8'))
+        ids = {''.join(t.text or '' for t in c.iter(f'{W}t'))[:5]: c.get(f'{W}id') for c in comments}
+
+        def scope(p, cid):
+            inside, got = False, []
+            for child in p:
+                if child.tag == f'{W}commentRangeStart' and child.get(f'{W}id') == cid:
+                    inside = True
+                elif child.tag == f'{W}commentRangeEnd' and child.get(f'{W}id') == cid:
+                    inside = False
+                elif inside:
+                    got.append(''.join((t.text or '') for t in child.iter(f'{W}t')))
+            return ''.join(got)
+
+        # 引用した語句だけに付く(ランの途中でも分けて付け、太字などの書式は保つ)
+        self.assertEqual(scope(ps[0], ids['【質問1】']), '第12病日')
+        self.assertIsNotNone(ps[0].find(f'{W}r/{W}rPr/{W}b'))
+        # 場所を特定できないコメントは、段落全体ではなく冒頭の見出し語に付く
+        self.assertEqual(scope(ps[0], ids['【質問2】']), '入院後経過：')
+        # 変更履歴に残さない個人情報の置き換えは、置き換えた後の語句に付く
+        self.assertEqual(scope(ps[1], ids['【修正1】']), '2023年5月、近医')
+        # 本文は変わらない
+        self.assertEqual(check_docx.paragraph_plain(ps[0]),
+                         '入院後経過：抗菌薬を開始し第5病日に解熱、第12病日に退院した。その後の外来でも再燃を認めていない。')
+        self.assertEqual(check_docx.paragraph_plain(ps[1]), '現病歴：2023年5月、近医を受診し当科へ紹介された。')
+        self.assertNotIn('港南中央病院', ''.join(parts.values()))
+
+    def test_diff_keeps_shared_verb_endings_and_kanji_out_of_the_change(self):
+        def show(a, b):
+            out = []
+            for tag, i1, i2, j1, j2 in check_docx.diff_plan(a, b)[0]:
+                if tag == 'equal':
+                    out.append(a[i1:i2])
+                else:
+                    out.append((f'[-{a[i1:i2]}-]' if i2 > i1 else '') + (f'{{+{b[j1:j2]}+}}' if j2 > j1 else ''))
+            return ''.join(out)
+
+        # 長い文を分けたとき、共通する活用語尾は変更に含めない(「替えたがえた。」のような表示にしない)
+        self.assertEqual(show('内服に切り替えたが第6病日に低下した。', '内服に切り替えた。しかし、第6病日に低下した。'),
+                         '内服に切り替えた[-が-]{+。しかし、+}第6病日に低下した。')
+        self.assertEqual(show('中止しファモチジンに変更した。', '中止してファモチジンに変更した。'), '中止し{+て+}ファモチジンに変更した。')
+        # 語幹ごと変わる語は、語のまとまりで示す
+        self.assertEqual(show('可能性が考えられている。', '可能性が指摘されている。'), '可能性が[-考えられている-]{+指摘されている+}。')
+        self.assertEqual(show('夏季には著名に増悪した。', '夏季には著明に増悪した。'), '夏季には[-著名-]{+著明+}に増悪した。')
+        # 漢字が続く箇所では、変わっていない後ろの語を巻き込まない
+        self.assertEqual(show('50才男性。既応歴なし。', '50歳男性。既往歴なし。'), '50[-才-]{+歳+}男性。[-既応-]{+既往+}歴なし。')
+
 
 if __name__ == '__main__':
     unittest.main()

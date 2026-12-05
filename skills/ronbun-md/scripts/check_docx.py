@@ -1622,8 +1622,37 @@ def diff_plan(a: str, b: str) -> tuple[list[tuple], list]:
         oa.append(oa[-1] + len(t))
     for t in tb:
         ob.append(ob[-1] + len(t))
-    raw = [(tag, oa[i1], oa[i2], ob[j1], ob[j2])
-           for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes()]
+    raw = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+        i1, i2, j1, j2 = oa[i1], oa[i2], ob[j1], ob[j2]
+        if tag != 'equal':
+            # 変更の先頭で共通しているひらがな(「替えたが→替えた。しかし、」の「えた」)は変更に含めない。
+            # 語幹ごと変わる場合(「考えられている→指摘されている」)は先頭が漢字なので、語のまとまりのまま残る
+            k = 0
+            while (i1 + k < i2 and j1 + k < j2 and a[i1 + k] == b[j1 + k] and 'ぁ' <= a[i1 + k] <= 'ゖ'):
+                k += 1
+            if k:
+                if raw and raw[-1][0] == 'equal':
+                    _, p1, _, q1, _ = raw[-1]
+                    raw[-1] = ('equal', p1, i1 + k, q1, j1 + k)
+                else:
+                    raw.append(('equal', i1, i1 + k, j1, j1 + k))
+                i1, j1 = i1 + k, j1 + k
+            # 変更の末尾で共通している漢字(「才男性→歳男性」の「男性」)も変更に含めない
+            s = 0
+            while (i2 - s > i1 and j2 - s > j1 and a[i2 - s - 1] == b[j2 - s - 1]
+                   and '一' <= a[i2 - s - 1] <= '鿿'):
+                s += 1
+            if i1 < i2 - s or j1 < j2 - s:
+                raw.append((tag, i1, i2 - s, j1, j2 - s))
+            if s:
+                raw.append(('equal', i2 - s, i2, j2 - s, j2))
+            continue
+        if raw and raw[-1][0] == 'equal':
+            _, p1, _, q1, _ = raw[-1]
+            raw[-1] = ('equal', p1, i2, q1, j2)
+            continue
+        raw.append((tag, i1, i2, j1, j2))
     origin: list = [None] * len(b)
     for tag, i1, i2, j1, j2 in raw:
         if tag == 'equal':
@@ -1842,17 +1871,22 @@ def _note_snippet(s: str) -> str:
     return s.strip()
 
 
-def note_target_chunks(note: str, base_text: str, new_text: str, chunks: list[dict]) -> list[int]:
-    """コメントの文面(「変更前 → 変更後（理由）」)から、そのコメントが指す変更箇所を探す。
+NOTE_QUOTE_RX = re.compile(r'「([^「」]{2,})」')
+NOTE_HEAD_MAX = 12  # 場所を特定できないコメントを付ける、段落冒頭の長さ(段落全体に色を付けると読みにくい)
 
-    「変更前 → 変更後」の形でも場所が見つからなければ段落内のすべての変更箇所を指し、
-    その形でないコメントと変更のない段落へのコメントは空を返す(段落全体に付ける)。
+
+def note_anchor(note: str, base_text: str, new_text: str, chunks: list[dict], visible: str) -> tuple[str, object]:
+    """コメントを段落のどこに付けるかを決める。('chunks', [変更箇所の番号]) か ('span', (開始, 終了)) を返す。
+
+    1. 「変更前 → 変更後（理由）」の形なら、その語句に当たる変更箇所。
+    2. 変更履歴に残らない置き換え(個人情報の伏せ字)なら、置き換え後の語句。
+    3. 文面が「」で引用している語句が段落にあれば、その語句(著者への質問など)。
+    4. 「変更前 → 変更後」の形で場所が見つからなければ、段落内のすべての変更箇所。
+    5. どれでもなければ段落の冒頭(span は現在の本文 visible の文字位置)。
     """
     first_line = note.splitlines()[0] if note else ''
     m = NOTE_ARROW_RX.match(first_line)
-    if not m:
-        return []  # 「変更前 → 変更後」の形でないコメント(著者への質問など)は段落全体に付ける
-    if chunks:
+    if m:
         cands = [(_note_snippet(m.group('old')), base_text, 'old'), (_note_snippet(m.group('new')), new_text, 'new')]
         # 長いほうから探す(「AD」のような短い語は、別の語の一部に当たりやすい)
         for snippet, text, key in sorted(cands, key=lambda c: -len(c[0])):
@@ -1865,33 +1899,83 @@ def note_target_chunks(note: str, base_text: str, new_text: str, chunks: list[di
             hit = [n for n, c in enumerate(chunks)
                    if (c[key][0] < hi and lo < c[key][1]) or (c[key][0] == c[key][1] and lo <= c[key][0] <= hi)]
             if hit:
-                return hit
-    return list(range(len(chunks)))
+                return 'chunks', hit
+        new_snippet = _note_snippet(m.group('new'))
+        if len(new_snippet) >= 2 and new_snippet not in NOTE_NO_TEXT and new_snippet in visible:
+            pos = visible.find(new_snippet)
+            return 'span', (pos, pos + len(new_snippet))
+    for q in NOTE_QUOTE_RX.findall(note):
+        q = q.split('…')[0].split('...')[0].strip()
+        if len(q) >= 2 and q in visible:
+            pos = visible.find(q)
+            return 'span', (pos, pos + len(q))
+    if m and chunks:
+        return 'chunks', list(range(len(chunks)))
+    head = re.match(r'^[^：:。．\n]{1,' + str(NOTE_HEAD_MAX) + r'}[：:]', visible)
+    return 'span', (0, head.end() if head else min(len(visible), NOTE_HEAD_MAX))
+
+
+def _child_visible_text(child: ET.Element) -> str:
+    """段落直下の要素が、現在の本文(すべて承諾した状態)として持つ文字。"""
+    if child.tag == f'{W}r':
+        return extract_run_text(child)
+    if child.tag in (f'{W}del', f'{W}pPr'):
+        return ''
+    return ''.join(extract_run_text(r) for r in iter_direct_runs(child))
+
+
+def split_paragraph_at(p: ET.Element, offset: int) -> int:
+    """現在の本文の offset 文字目の直前で段落直下の要素を分け、その位置の子要素番号を返す。
+
+    位置が単純なランの途中ならランを2つに割る。変更履歴などの途中なら、その要素の後ろに寄せる。
+    """
+    pos = 0
+    children = list(p)
+    for n, child in enumerate(children):
+        text = _child_visible_text(child)
+        if offset <= pos:
+            if child.tag == f'{W}pPr':
+                continue
+            return n
+        if offset < pos + len(text):
+            simple = child.tag == f'{W}r' and all(g.tag in SIMPLE_R_CHILDREN for g in child)
+            if not simple:
+                return n + 1
+            k = offset - pos
+            left, right = _make_run(child, text[:k], deleted=False), _make_run(child, text[k:], deleted=False)
+            p.remove(child)
+            p.insert(n, right)
+            p.insert(n, left)
+            return n + 1
+        pos += len(text)
+    return len(children)
 
 
 def attach_comments(p: ET.Element, notes: list[str], chunks: list[dict], base_text: str, new_text: str,
                     ids) -> list[tuple[int, str]]:
     """段落 p にコメントの範囲と参照を置く。(コメント番号, 文面) の一覧を返す。
 
-    変更箇所が分かるコメントはその変更箇所に、分からないコメントと変更のない段落へのコメントは段落全体に付ける。
+    コメントが指す変更箇所か語句に付ける。場所を特定できないコメントは段落の冒頭に付ける(`note_anchor`)。
     """
     out = []
     for note in notes:
         cid = next(ids)
-        children = list(p)
-        targets = note_target_chunks(note, base_text, new_text, chunks)
-        elems = [e for n in targets for e in chunks[n]['elems']]
+        kind, where = note_anchor(note, base_text, new_text, chunks, paragraph_plain(p))
         start = ET.Element(f'{W}commentRangeStart', {f'{W}id': str(cid)})
         end = ET.Element(f'{W}commentRangeEnd', {f'{W}id': str(cid)})
         ref = ET.Element(f'{W}r')
         ET.SubElement(ref, f'{W}commentReference', {f'{W}id': str(cid)})
-        if elems:
-            first, last = children.index(elems[0]), children.index(elems[-1])
+        if kind == 'chunks':
+            elems = [e for n in where for e in chunks[n]['elems']]
+            children = list(p)
+            first, last = children.index(elems[0]), children.index(elems[-1]) + 1
         else:
-            first = 1 if children and children[0].tag == f'{W}pPr' else 0
-            last = len(children) - 1
-        p.insert(last + 1, end)
-        p.insert(last + 2, ref)
+            lo, hi = where
+            # 先に開始位置で分ける(終了位置はその後ろなので、開始位置の番号は変わらない)
+            first = split_paragraph_at(p, lo)
+            last = max(first, split_paragraph_at(p, hi))
+        p.insert(last, end)
+        p.insert(last + 1, ref)
         p.insert(first, start)
         out.append((cid, note))
     return out
@@ -2258,7 +2342,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument('--author', default='ronbun-md', help='変更履歴に記録する校閲者名')
     sp.add_argument('--notes', metavar='TXT',
                     help='Word のコメントとして付ける文面(各行「[段落番号] 文面」。修正の理由は「変更前 → 変更後（理由）」の形で'
-                         '書くと、その変更箇所に付く。変更のない段落に書けば段落全体に付く)')
+                         '書くと、その変更箇所に付く。それ以外は文面が「」で引用した語句、なければ段落の冒頭に付く)')
     sp.add_argument('--scrub', action='append', default=[], metavar='文字列',
                     help='個人情報として伏せた元の文字列(氏名・施設名など)。これを含む変更は変更履歴に残さない。複数指定可')
     sp.add_argument('--scrub-file', metavar='JSON',
