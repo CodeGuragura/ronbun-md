@@ -1,0 +1,24 @@
+name: 不具合・誤修正の報告
+description: スクリプトのエラーや、意図しない書き換え・誤警告の報告
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 起きたこと
+      placeholder: 例：研究期間の日付が個人情報として警告された／check_docx.py redline がエラーで止まった
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 再現する例・使った環境（あれば）
+      description: 患者の個人情報を含めず、短い架空の例や使ったコマンド・AI の種類を書いてください。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公開前の確認
+      options:
+        - label: 患者の個人情報や未公開の査読コメント原文を含めていない
+          required: true

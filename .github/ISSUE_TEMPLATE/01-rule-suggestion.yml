@@ -1,0 +1,29 @@
+name: 用語・表記ルールの提案
+description: 誤用・改称病名・表記ゆれの追加や、「流派が分かれるので直さないでほしい」といった相談
+title: "[Rule] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 提案内容
+      placeholder: 例：「〇〇」は「△△」に改称されたため確認候補に入れてほしい／「□□」は領域によって使うため誤り扱いにしないでほしい
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 背景や具体例（あれば）
+      description: 患者の個人情報や特定できる施設名は書かないでください。
+  - type: input
+    id: reference
+    attributes:
+      label: 出典・参考URL（あれば）
+      placeholder: 学会用語集、ガイドライン、投稿規定などのURL
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公開前の確認
+      options:
+        - label: 患者の個人情報や未公開の査読コメント原文を含めていない
+          required: true
