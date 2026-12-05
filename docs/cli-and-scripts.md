@@ -8,14 +8,17 @@
 
 ```bash
 # 1. 表記誤り・混在・文字数・引用連番・個人情報疑いの検査（.docx / .md / .txt）
-python skills/ronbun-md/scripts/check_docx.py lint manuscript.md --json
+#    --lang ja が既定（英語専用ルールを実行しない）。英文原稿は --lang en を指定
+python skills/ronbun-md/scripts/check_docx.py lint manuscript.md --lang ja --json
+python skills/ronbun-md/scripts/check_docx.py lint manuscript_en.docx --lang en --json
 python skills/ronbun-md/scripts/check_docx.py lint draft.docx --strict
 
 # 2. Word（.docx）の提出前監査（lint + 赤字下線・変更履歴・ヘッダー/フッター/コメント）
-python skills/ronbun-md/scripts/check_docx.py audit revised.docx --json
+python skills/ronbun-md/scripts/check_docx.py audit revised.docx --lang ja --json
 
-# 3. 投稿規定の上限照合（要旨のみの原稿は --abstract-only）
+# 3. 投稿規定の上限照合（要旨のみは --abstract-only、英文誌の語数上限は --count words）
 python skills/ronbun-md/scripts/check_docx.py limits manuscript.docx --abstract-max 400 --main-max 6000 --refs-max 15 --figures-max 6 --json
+python skills/ronbun-md/scripts/check_docx.py limits manuscript_en.docx --count words --abstract-max 250 --main-max 3000 --refs-max 30 --figures-max 6 --json
 
 # 4. Word の変更履歴付き書き出し（伏せた個人情報があれば --scrub-file で残存検査）
 python skills/ronbun-md/scripts/check_docx.py dump manuscript.docx --plain > revised.txt
@@ -54,7 +57,8 @@ python skills/ronbun-md/scripts/structured_io.py render-tracker rebuttal_tracker
 ├── skills/ronbun-md/
 │   ├── SKILL.md                            # スキル本体（安全条件・基本方針・手順・報告形式）
 │   ├── references/
-│   │   ├── editing-rules.md                # 推敲ルール集（誤り・表記統一・略語・AI臭・確認点）
+│   │   ├── editing-rules.md                # 推敲ルール集（和文: 誤り・表記統一・略語・AI臭・確認点）
+│   │   ├── editing-rules-en.md             # 英文医学論文向け推敲ルール集（語法・時制・米英表記・AI臭）
 │   │   ├── renamed-terms.md                # 16領域の改称病名・菌名・分類・遺伝学用語対照表
 │   │   ├── docx-and-limits.md              # 投稿規定確認・上限照合・Word変更履歴・Python案内
 │   │   ├── preference-cards.md             # 既定値・流派差・初稿執筆時の作法

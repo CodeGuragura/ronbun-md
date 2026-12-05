@@ -5,13 +5,13 @@
   python check_docx.py dump <file>                       段落ごとの本文出力(.docxは赤字下線・上付き・ハイライト可視化)
   python check_docx.py diff <old> <new> [--json]         段落単位の本文差分(最小修正・数値/DOI変動の検証用)
   python check_docx.py grep <file> <regex> [--all-parts] 本文全体(ラン跨ぎ連結)からの正規表現検索
-  python check_docx.py lint <file> [--strict] [--json] [--verbose]
+  python check_docx.py lint <file> [--lang ja|en] [--strict] [--json] [--verbose]
                                                          標準表記違反・表記ゆれ混在・文字数・引用連番・PII検知(.docx/.md/.txt対応)
-  python check_docx.py audit <docx> [--blind] [--strict] [--json] [--verbose]
+  python check_docx.py audit <docx> [--lang ja|en] [--blind] [--strict] [--json] [--verbose]
                                                          lint + 赤字下線/変更履歴 + ヘッダー/フッター/脚注/コメントの一括監査
   python check_docx.py clean <in.docx> <out.docx>        赤字＋実下線のみ安全に解除した完成版を出力
   python check_docx.py limits <file> [--abstract-max N] [--main-max N] [--total-max N] [--refs-max N]
-                              [--figures-max N] [--figure-equiv N] [--count simple|half] [--abstract-only] [--strict]
+                              [--figures-max N] [--figure-equiv N] [--count simple|half|words] [--abstract-only] [--strict]
                                                          投稿規定の上限(字数・文献数・図表数)との照合
   python check_docx.py dump <docx> --plain > rev.txt     修正用のテキスト(各行「[段落番号] 本文」)を書き出す
   python check_docx.py redline <orig.docx> <rev.txt> <out.docx> [--scrub 語] [--scrub-file scrub.json]
@@ -189,6 +189,29 @@ LINT_RULES = [
                 r'|(?<![A-Za-z])(?:BRONJ|POCD)(?![A-Za-z])|ビスホスホネート関連顎骨壊死|術後認知機能障害|造影剤腎症')),
     ('outdated_genetics', '改称用語の確認候補「優性遺伝/劣性遺伝」->日本医学会推奨「顕性遺伝/潜性遺伝」(移行期併記は投稿誌方針を確認)', 'INFO',
      re.compile(r'(?:優性|劣性)遺伝')),
+    ('cand_en_ai_vocab', '書き方の候補(英文): AI生成文に多い装飾的語彙(Kobak et al. 2025 等。簡潔な臨床英語へ置換を検討)', 'INFO',
+     re.compile(
+         r'\b(?:delv(?:e|es|ed|ing)|tapestr(?:y|ies)|pivotal|underscore(?:s|d)?|underscoring'
+         r'|multifaceted|intricate|intricacies|nuanced|groundbreaking|paradigm\s+shift|game[\-\s]chang(?:er|ing)'
+         r'|shed(?:s|ding)?\s+light\s+on|pave(?:s|d)?\s+the\s+way\s+for|in\s+the\s+realm\s+of'
+         r'|stands?\s+as\s+a\s+testament|a\s+myriad\s+of'
+         r'|foster(?:s|ed|ing)?\s+(?:a\s+)?(?:deeper|better)\s+understanding)\b',
+         re.IGNORECASE,
+     )),
+    ('outdated_en_terms', '改称病名の確認候補(英文: Sjögren\'s disease/MASLD・MASH/PBC/ITP/MDS/GPA・EGPA・IgAV/mpox/WHO CNS5/ILAE/Sepsis-3/urothelial carcinoma/HDP/NRFS/POI/DDH/CRPS/IESS/MRONJ/CA-AKI 等。書き換えず著者に確認)', 'INFO',
+     re.compile(
+         r'\b(?:Sj[oö]gren(?:\'s|’s)?\s+syndrome|Wegener(?:\'s|’s)?\s+granulomatosis'
+         r'|Churg[\-\s]Strauss\s+syndrome|Henoch[\-\s]Sch[oö]nlein\s+purpura|Goodpasture(?:\'s|’s)?\s+syndrome'
+         r'|non[\-\s]?alcoholic\s+(?:fatty\s+liver\s+disease|steatohepatitis)|primary\s+biliary\s+cirrhosis'
+         r'|idiopathic\s+thrombocytopenic\s+purpura|myelodysplastic\s+syndromes?|monkeypox'
+         r'|anaplastic\s+(?:astrocytoma|oligodendroglioma)|secondary\s+glioblastoma'
+         r'|(?:simple|complex)\s+partial\s+seizures?|secondarily\s+generalized\s+seizures?'
+         r'|severe\s+sepsis|bronchioloalveolar\s+carcinoma|transitional\s+cell\s+carcinoma'
+         r'|pregnancy[\-\s]induced\s+hypertension|fetal\s+distress|premature\s+ovarian\s+failure'
+         r'|congenital\s+dislocation\s+of\s+the\s+hip|reflex\s+sympathetic\s+dystrophy|West\s+syndrome'
+         r'|bisphosphonate[\-\s]related\s+osteonecrosis\s+of\s+the\s+jaw|contrast[\-\s]induced\s+nephropathy)\b',
+         re.IGNORECASE,
+     )),
     ('pii_ymd', 'PII疑い: 具体的生年月日・年月日(4桁西暦+月日)', 'WARN',
      re.compile(r'(?:(?:19|20)\d{2}年\d{1,2}月\d{1,2}日|(?:19|20)\d{2}/\d{1,2}/\d{1,2})(?!\s*に?(?:閲覧|検索|改訂|公開|発表|承認))'),
      DATE_SKIP_BEFORE_RX),
@@ -233,7 +256,34 @@ MIX_GROUPS = [
     ('mix_enge', '嚥下/えん下の混在', 'WARN', [('嚥下', r'嚥下'), ('えん下', r'えん下')]),
     ('mix_eshi', '壊死/え死の混在', 'WARN', [('壊死', r'壊死'), ('え死', r'え死')]),
     ('mix_rehab', 'リハビリ/リハビリテーションの混在(推奨: リハビリテーション)', 'WARN', [('リハビリテーション', r'リハビリテーション'), ('リハビリ(略称)', r'リハビリ(?!テーション)')]),
+    ('mix_en_us_uk', '英文の米語(US)/英語(UK)スペル混在(投稿誌の基準へ統一)', 'WARN', [
+        ('米語(US)', r'(?i)\b(?:tumors?|anemi(?:a|c)|edem(?:a|atous)|hemorrhag(?:e|es|ic)|pediatrics?|etiolog(?:y|ies|ic|ical)|esophag(?:us|eal)|diarrhe(?:a|al)|leukemi(?:a|as|c)|fet(?:al|us|uses)|analyz(?:e|ed|es|ing)|hematolog(?:y|ic|ical)|gynecolog(?:y|ic|ical)|orthopedics?|anesthesi(?:a|ology)|hemoglobin|cesarean|ischemi(?:a|c)|dyspnea)\b'),
+        ('英語(UK)', r'(?i)\b(?:tumours?|anaemi(?:a|c)|oedem(?:a|atous)|haemorrhag(?:e|es|ic)|paediatrics?|aetiolog(?:y|ies|ic|ical)|oesophag(?:us|eal)|diarrhoe(?:a|al)|leukaemi(?:a|as|c)|foet(?:al|us|uses)|analys(?:e|ed|es|ing)|haematolog(?:y|ic|ical)|gynaecolog(?:y|ic|ical)|orthopaedics?|anaesthesi(?:a|ology)|haemoglobin|caesarean|ischaemi(?:a|c)|dyspnoea)\b'),
+    ]),
 ]
+
+# 言語別ルール分離: --lang ja(既定) では英語専用ルールを走らせず、--lang en では和文専用ルールを走らせない
+EN_ONLY_RULE_IDS = {'cand_en_ai_vocab', 'outdated_en_terms'}
+COMMON_RULE_IDS = {
+    'lowercase_liter', 'unit_space_missing', 'percent_space',
+    'ai_chat_trace', 'ai_tracking_url', 'placeholder', 'markdown_syntax', 'html_tag',
+    'outdated_infection', 'outdated_gi_heme_metab', 'outdated_resp_cardio', 'outdated_minor_specialties',
+    'pii_ymd', 'pii_patient_id', 'pii_phone', 'pii_long_digits',
+}
+EN_ONLY_MIX_IDS = {'mix_en_us_uk'}
+COMMON_MIX_IDS = {'mix_liter_case'}
+
+
+def rule_applies(rule_id: str, lang: str) -> bool:
+    if lang == 'en':
+        return rule_id in EN_ONLY_RULE_IDS or rule_id in COMMON_RULE_IDS
+    return rule_id not in EN_ONLY_RULE_IDS
+
+
+def mix_applies(mix_id: str, lang: str) -> bool:
+    if lang == 'en':
+        return mix_id in EN_ONLY_MIX_IDS or mix_id in COMMON_MIX_IDS
+    return mix_id not in EN_ONLY_MIX_IDS
 
 # 見出し判定: 「# 文献」「【文献】」「**References**」「1. はじめに」「要旨：」などの装飾・番号を外して照合する
 HEADING_DECOR_RX = re.compile(r'^[\s#*_＊【\[［〔〈■●◆□◇]+|[\s*_＊】\]］〕〉:：]+$')
@@ -261,7 +311,8 @@ AFTER_REFS_LINE_RX = re.compile(
     r'^[\s#*_＊【\[［〔〈■●◆□◇>・]*(?:(?:謝辞|利益相反|COI|著者貢献|著者の貢献|資金|研究資金|付記'
     r'|図の説明|図説明|図表の説明|図表|図表一覧|図および表|表および図|表の説明'
     r'|Figure\s+legends?|Legends?|Figures?\s+and\s+Tables?|Tables?\s+and\s+Figures?'
-    r'|Acknowledge?ments?|Conflicts?\s+of\s+interest|Funding|Author\s+contributions?)'
+    r'|Acknowledge?ments?|Conflicts?\s+of\s+interest|Competing\s+interests?|Funding|Author\s+contributions?'
+    r'|Ethics(?:\s+statement)?|Consent|Data\s+availability|Abbreviations)'
     r'(?:\s*[（(][^）)\n]{1,40}[）)])?'
     r'[\s*_＊】\]］〕〉]*(?:[:：]|$)|(?:図|表|写真|Fig(?:ure)?\.?|Table)\s*[0-9０-９])',
     re.IGNORECASE,
@@ -549,7 +600,17 @@ def count_chars(text: str) -> dict[str, float | int]:
     simple = len(compact)
     half_ascii = sum(1 for ch in compact if ord(ch) < 128)
     full_equiv = (simple - half_ascii) + half_ascii * 0.5
-    en_words = len(re.findall(r'\b[A-Za-z][A-Za-z0-9\-]*\b', text))
+    # 英文の語数: ハイフン・アポストロフィ・スラッシュ結合語(65-year-old, Sjögren's, g/dL 等)を1語とし、
+    # 和文文字に密着する数字(50歳代, 1例 等)は英単語に数えない
+    en_words = 0
+    for m in re.finditer(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:['’.\-/][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*", text):
+        tok = m.group(0)
+        if not re.search(r'[A-Za-zÀ-ÖØ-öø-ÿ]', tok):
+            prev_ch = text[m.start() - 1] if m.start() > 0 else ''
+            next_ch = text[m.end()] if m.end() < len(text) else ''
+            if re.match(r'[\u3040-\u30ff\u4e00-\u9fff]', prev_ch) or re.match(r'[\u3040-\u30ff\u4e00-\u9fff]', next_ch):
+                continue
+        en_words += 1
     return {
         'simple_chars': simple,
         'half_width_equiv': round(full_equiv, 1),
@@ -800,7 +861,7 @@ def load_docx_bundle(path: str) -> dict:
     return {'parts': parts, 'doc_root': doc_root, 'core_xml': core_xml}
 
 
-def run_lint_analysis(path: str, doc_root: ET.Element | None = None) -> dict:
+def run_lint_analysis(path: str, doc_root: ET.Element | None = None, lang: str = 'ja') -> dict:
     if doc_root is not None:
         p_elems = body_paragraphs(doc_root)
         plain_paras = [paragraph_plain(p) for p in p_elems]
@@ -821,6 +882,8 @@ def run_lint_analysis(path: str, doc_root: ET.Element | None = None) -> dict:
     is_markdown = str(path).lower().endswith('.md')
     for rule in LINT_RULES:
         rule_id, label, severity = rule[0], rule[1], rule[2]
+        if not rule_applies(rule_id, lang):
+            continue
         hits = []
         for idx, t in ([] if (rule_id == 'markdown_syntax' and is_markdown) else checked):
             for m in iter_rule_hits(rule, t):
@@ -838,6 +901,8 @@ def run_lint_analysis(path: str, doc_root: ET.Element | None = None) -> dict:
 
     mix_results = []
     for mix_id, label, severity, variants in MIX_GROUPS:
+        if not mix_applies(mix_id, lang):
+            continue
         found = {}
         for vlabel, pat in variants:
             cnt = len(re.findall(pat, body_text))
@@ -860,6 +925,7 @@ def run_lint_analysis(path: str, doc_root: ET.Element | None = None) -> dict:
 
     return {
         'file': path,
+        'lang': lang,
         'body_paragraphs': len(body),
         'reference_paragraphs': count_reference_items(refs),
         'after_refs_paragraphs': len([t for _, t in after_refs if t.strip()]),
@@ -1144,7 +1210,7 @@ def print_lint_report(res: dict, verbose: bool = False):
 
 
 def cmd_lint(args):
-    res = run_lint_analysis(args.file)
+    res = run_lint_analysis(args.file, lang=getattr(args, 'lang', 'ja'))
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -1157,7 +1223,7 @@ def cmd_audit(args):
     bundle = load_docx_bundle(args.docx)
     doc_root = bundle['doc_root']
     parts = bundle['parts']
-    lint_res = run_lint_analysis(args.docx, doc_root=doc_root)
+    lint_res = run_lint_analysis(args.docx, doc_root=doc_root, lang=getattr(args, 'lang', 'ja'))
     marks_res = run_marks_analysis(args.docx, doc_root=doc_root)
     aux_res = run_aux_parts_analysis(args.docx, parts=parts)
 
@@ -1384,20 +1450,23 @@ def measure_manuscript(path: str, count_mode: str = 'simple', abstract_only: boo
     """原稿の要旨・本文・文献・図表を実測する。
 
     本文は、要旨と文献リストを除いた部分。要旨の見出しより前(標題・著者・所属)は front_matter として別に数える。
-    count_mode: 'simple' は空白を除く全文字を1字、'half' は半角文字を0.5字として数える。
+    count_mode: 'simple' は空白を除く全文字を1字、'half' は半角文字を0.5字、'words' は英単語数として数える。
     abstract_only: True のとき要旨のみのファイルとして扱い、終端見出しがなくても範囲確定とする。
     """
     plain, _ = load_plain_paragraphs(path)
     parts = split_manuscript(plain)
     body, refs, abstract, abstract_confident = parts['body'], parts['refs'], parts['abstract'], parts['abstract_confident']
-    key = 'simple_chars' if count_mode == 'simple' else 'half_width_equiv'
+    key = {'simple': 'simple_chars', 'half': 'half_width_equiv', 'words': 'english_words'}[count_mode]
     is_md = str(path).lower().endswith('.md')
 
-    def count(paras) -> float:
+    def _text(paras) -> str:
         texts = [t for _, t in paras]
         if is_md:
             texts = strip_markdown_lines(texts)
-        return count_chars('\n'.join(texts))[key]
+        return '\n'.join(texts)
+
+    def count(paras) -> float:
+        return count_chars(_text(paras))[key]
 
     abs_heading = next((i for i, t in body if is_abstract_heading(t)), None)
     if abstract_only:
@@ -1420,8 +1489,9 @@ def measure_manuscript(path: str, count_mode: str = 'simple', abstract_only: boo
         'abstract_found': bool(abstract),
         'abstract_confident': bool(abstract) and abstract_confident,
         'abstract_chars': count(abstract),
-        'abstract_english_words': count_chars('\n'.join(t for _, t in abstract))['english_words'],
+        'abstract_english_words': count_chars(_text(abstract))['english_words'],
         'main_chars': count(main),
+        'main_english_words': count_chars(_text(main))['english_words'],
         'front_matter_chars': count(front),
         'references_chars': count(ref_items),
         'references': count_reference_items(refs),
@@ -1435,11 +1505,12 @@ def check_limits(m: dict, args) -> list[dict]:
     """実測値を投稿規定の上限と照合する。上限の指定がない項目は実測値だけを返す。"""
     fig_total = m['figures'] + m['tables']
     total = m['main_chars'] + m['references_chars'] + fig_total * (args.figure_equiv or 0)
-    unit = '字' if m['count_mode'] == 'simple' else '字(半角0.5字換算)'
+    unit = {'simple': '字', 'half': '字(半角0.5字換算)', 'words': '語'}[m['count_mode']]
+    equiv_unit = '語' if m['count_mode'] == 'words' else '字'
     rows = [
         ('要旨', m['abstract_chars'], args.abstract_max, unit),
         ('本文(要旨・文献を除く)', m['main_chars'], args.main_max, unit),
-        ('合計(本文＋文献' + (f'＋図表1点{args.figure_equiv}字換算' if args.figure_equiv else '') + ')', total, args.total_max, unit),
+        ('合計(本文＋文献' + (f'＋図表1点{args.figure_equiv}{equiv_unit}換算' if args.figure_equiv else '') + ')', total, args.total_max, unit),
         ('文献', m['references'], args.refs_max, '件'),
         ('図表(図' + str(m['figures']) + '・表' + str(m['tables']) + ')', fig_total, args.figures_max, '点'),
     ]
@@ -1460,7 +1531,13 @@ def cmd_limits(args):
     if args.json:
         print(json.dumps({'measured': m, 'checks': rows, 'violations': len(ng)}, ensure_ascii=False, indent=2))
     else:
-        print('数え方: ' + ('空白を除く全文字を1字' if m['count_mode'] == 'simple' else '半角文字を0.5字、それ以外を1字(空白を除く)'))
+        mode_desc = {
+            'simple': '空白を除く全文字を1字',
+            'half': '半角文字を0.5字、それ以外を1字(空白を除く)',
+            'words': '英単語数(ハイフン・アポストロフィ・スラッシュ結合語は1語)',
+        }[m['count_mode']]
+        unit_short = '語' if m['count_mode'] == 'words' else '字'
+        print('数え方: ' + mode_desc)
         for r in rows:
             v = f"{r['value']:g}{r['unit']}"
             if r['status'] == 'UNKNOWN':
@@ -1472,11 +1549,11 @@ def cmd_limits(args):
             else:
                 print(f"[NG] {r['item']}: {v} / 上限 {r['limit']:g} ({r['over']:g} 超過)")
         if m['abstract_found'] and not m['abstract_confident'] and args.abstract_max is None:
-            print('[??] 要旨の終わりを確定できないため、要旨の字数は参考値です')
+            print(f'[??] 要旨の終わりを確定できないため、要旨の{unit_short}数は参考値です')
         if m.get('after_refs_chars'):
-            print(f"[--] 文献より後ろ(謝辞・図の説明・原稿外の記載など) {m['after_refs_chars']:g}字 は本文・文献に含めていません")
+            print(f"[--] 文献より後ろ(謝辞・図の説明・原稿外の記載など) {m['after_refs_chars']:g}{unit_short} は本文・文献に含めていません")
         if m['front_matter_chars']:
-            print(f"[--] 要旨より前(標題・著者など) {m['front_matter_chars']:g}字 は本文に含めていません")
+            print(f"[--] 要旨より前(標題・著者など) {m['front_matter_chars']:g}{unit_short} は本文に含めていません")
         print(f'--- violations: {len(ng)}')
     if args.strict and ng:
         sys.exit(1)
@@ -1827,6 +1904,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser('lint', help='表記違反・表記ゆれ・文字数・引用連番・PII検知(.docx/.md/.txt)')
     sp.add_argument('file')
+    sp.add_argument('--lang', choices=['ja', 'en'], default='ja',
+                    help='原稿の言語: ja=和文(既定・英語専用ルールを実行しない) / en=英文(和文専用ルールを実行しない)')
     sp.add_argument('--strict', action='store_true', help='警告が1件以上あれば終了コード1を返す')
     sp.add_argument('--json', action='store_true', help='JSON形式で出力')
     sp.add_argument('--verbose', '-v', action='store_true', help='問題のない項目の [PASS] 行もすべて表示する')
@@ -1834,6 +1913,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser('audit', help='.docxの総合監査(lint + 赤字下線/変更履歴 + 補助XMLパーツ + 作成者名)')
     sp.add_argument('docx')
+    sp.add_argument('--lang', choices=['ja', 'en'], default='ja',
+                    help='原稿の言語: ja=和文(既定) / en=英文')
     sp.add_argument('--blind', action='store_true', help='盲検査読用: 作成者名・記入者名の残存を警告として数える')
     sp.add_argument('--strict', action='store_true', help='警告が1件以上あれば終了コード1を返す')
     sp.add_argument('--json', action='store_true', help='JSON形式で出力')
@@ -1859,8 +1940,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument('--refs-max', type=int, help='文献数の上限')
     sp.add_argument('--figures-max', type=int, help='図表の合計点数の上限')
     sp.add_argument('--figure-equiv', type=int, help='図表1点を何字に換算するか(合計の計算に使う)')
-    sp.add_argument('--count', choices=['simple', 'half'], default='simple',
-                    help='字数の数え方: simple=全文字を1字 / half=半角文字を0.5字')
+    sp.add_argument('--count', choices=['simple', 'half', 'words'], default='simple',
+                    help='字数・語数の数え方: simple=全文字を1字 / half=半角文字を0.5字 / words=英単語数')
     sp.add_argument('--abstract-only', action='store_true', help='要旨のみの原稿として数える(終端見出しなしでも範囲確定)')
     sp.add_argument('--strict', action='store_true', help='上限超過が1件でもあれば終了コード1を返す')
     sp.add_argument('--json', action='store_true', help='JSON形式で出力')

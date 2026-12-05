@@ -1266,5 +1266,136 @@ class TestMedicalTerminologyAndRenamedDiseases(unittest.TestCase):
         self.assertEqual([m['id'] for m in res_ok['mix_results'] if m['mixed']], [])
 
 
+class TestEnglishManuscriptSupport(unittest.TestCase):
+    """英文医学論文対応（語数上限判定・米英スペル混在・英語AI語彙・英語改称病名）の回帰テスト。"""
+
+    def _hits(self, rule_id: str, text: str) -> list:
+        rule = next(r for r in check_docx.LINT_RULES if r[0] == rule_id)
+        return [m.group(0) for m in check_docx.iter_rule_hits(rule, text)]
+
+    def test_limits_word_count_mode_for_english_manuscript(self):
+        en_text = '\n'.join([
+            '# Title',
+            'A fictional case report',
+            '## Abstract',
+            "A 65-year-old woman with Sjögren's disease presented with Hb 12.4 g/dL.",
+            '## Case Presentation',
+            'CT showed a lesion in Figure 1 [1]. Treatment improved symptoms.',
+            '## References',
+            '1. Sato I. Fictional report. J Med. 2024;1:1-5.',
+            '## Competing interests',
+            'The authors declare no competing interests.',
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'en.md'
+            p.write_text(en_text, encoding='utf-8')
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                check_docx.cmd_limits(check_docx.build_parser().parse_args([
+                    'limits', str(p), '--count', 'words',
+                    '--abstract-max', '20', '--main-max', '20', '--refs-max', '5', '--figures-max', '2', '--json',
+                ]))
+            payload = json.loads(buf.getvalue())
+            # 語数超過時に --strict が終了コード 1 を返す
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    check_docx.cmd_limits(check_docx.build_parser().parse_args([
+                        'limits', str(p), '--count', 'words', '--abstract-max', '5', '--strict',
+                    ]))
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(payload['violations'], 0)
+        m = payload['measured']
+        self.assertTrue(m['abstract_confident'])
+        # "A 65-year-old woman with Sjögren's disease presented with Hb 12.4 g/dL." -> 11 words
+        self.assertEqual(m['abstract_chars'], 11)
+        self.assertEqual(m['abstract_english_words'], 11)
+        self.assertEqual(m['references'], 1)
+        self.assertGreater(m['after_refs_chars'], 0)
+        self.assertEqual(payload['checks'][0]['unit'], '語')
+
+    def test_english_us_uk_spelling_mix_and_consistency(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_mix = Path(td) / 'mix.txt'
+            p_us = Path(td) / 'us.txt'
+            p_uk = Path(td) / 'uk.txt'
+            p_mix.write_text('The patient had a gastric tumor and severe anaemia with oedema.', encoding='utf-8')
+            p_us.write_text('The patient had a gastric tumor, anemia, edema, and normal hemoglobin.', encoding='utf-8')
+            p_uk.write_text('The patient had a gastric tumour, anaemia, oedema, and normal haemoglobin.', encoding='utf-8')
+            res_mix = check_docx.run_lint_analysis(str(p_mix), lang='en')
+            res_us = check_docx.run_lint_analysis(str(p_us), lang='en')
+            res_uk = check_docx.run_lint_analysis(str(p_uk), lang='en')
+            # 既定の和文モード(--lang ja)では英語専用スペル混在チェックを実行しない
+            res_ja = check_docx.run_lint_analysis(str(p_mix), lang='ja')
+
+        self.assertIn('mix_en_us_uk', [m['id'] for m in res_mix['mix_results'] if m['mixed']])
+        self.assertNotIn('mix_en_us_uk', [m['id'] for m in res_us['mix_results'] if m['mixed']])
+        self.assertNotIn('mix_en_us_uk', [m['id'] for m in res_uk['mix_results'] if m['mixed']])
+        self.assertNotIn('mix_en_us_uk', [m['id'] for m in res_ja['mix_results']])
+
+    def test_lang_isolation_between_ja_and_en(self):
+        # 英語専用の誤爆候補(tumor+anaemia, delve, Sjögren's syndrome)と和文専用の誤り(70才, 熱発)を両方含むファイル
+        mixed = "70才で熱発あり。This pivotal study delves into Sjögren's syndrome with tumor and anaemia."
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'both.txt'
+            p.write_text(mixed, encoding='utf-8')
+            res_ja = check_docx.run_lint_analysis(str(p), lang='ja')
+            res_en = check_docx.run_lint_analysis(str(p), lang='en')
+
+        ja_rule_ids = {r['id'] for r in res_ja['rule_results']}
+        en_rule_ids = {r['id'] for r in res_en['rule_results']}
+        ja_hit_ids = {r['id'] for r in res_ja['rule_results'] if r['hits']}
+        en_hit_ids = {r['id'] for r in res_en['rule_results'] if r['hits']}
+
+        # 和文モード: 和文ルールのみ反応し、英語専用ルールは検査対象にすら入らない
+        self.assertIn('age_sai', ja_hit_ids)
+        self.assertIn('chart_slang', ja_hit_ids)
+        self.assertNotIn('cand_en_ai_vocab', ja_rule_ids)
+        self.assertNotIn('outdated_en_terms', ja_rule_ids)
+
+        # 英文モード: 英語ルールのみ反応し、和文専用ルールは検査対象にすら入らない
+        self.assertIn('cand_en_ai_vocab', en_hit_ids)
+        self.assertIn('outdated_en_terms', en_hit_ids)
+        self.assertNotIn('age_sai', en_rule_ids)
+        self.assertNotIn('chart_slang', en_rule_ids)
+
+    def test_english_ai_vocab_and_outdated_terms_skip_references(self):
+        # 英語 AI 過剰語彙
+        self.assertEqual(
+            self._hits('cand_en_ai_vocab',
+                       'This pivotal study delves into intricate pathways and sheds light on a multifaceted tapestry.'),
+            ['pivotal', 'delves', 'intricate', 'sheds light on', 'multifaceted', 'tapestry'],
+        )
+        self.assertEqual(
+            self._hits('cand_en_ai_vocab',
+                       'This retrospective study examined clinical outcomes and showed lower mortality.'),
+            [],
+        )
+
+        # 英語改称病名（本文では検出し、最新名称では非検出、References 内は自動スキップ）
+        self.assertEqual(
+            self._hits('outdated_en_terms',
+                       "Sjögren's syndrome, non-alcoholic fatty liver disease, idiopathic thrombocytopenic purpura, "
+                       'severe sepsis, transitional cell carcinoma, fetal distress, contrast-induced nephropathy.'),
+            ["Sjögren's syndrome", 'non-alcoholic fatty liver disease', 'idiopathic thrombocytopenic purpura',
+             'severe sepsis', 'transitional cell carcinoma', 'fetal distress', 'contrast-induced nephropathy'],
+        )
+        self.assertEqual(
+            self._hits('outdated_en_terms',
+                       "Sjögren's disease, MASLD, immune thrombocytopenia, urothelial carcinoma, non-reassuring fetal status."),
+            [],
+        )
+        en_refs_only = '\n'.join([
+            'Abstract',
+            "A 60-year-old woman with Sjögren's disease was admitted.",
+            'References',
+            "1. Sato I. Clinical features of Sjögren's syndrome and non-alcoholic fatty liver disease. J Med. 2010;1:1-5.",
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'en_refs.txt'
+            p.write_text(en_refs_only, encoding='utf-8')
+            res = check_docx.run_lint_analysis(str(p), lang='en')
+        self.assertEqual([r for r in res['rule_results'] if r['id'] == 'outdated_en_terms' and r['hits']], [])
+
+
 if __name__ == '__main__':
     unittest.main()

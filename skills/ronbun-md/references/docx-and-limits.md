@@ -23,8 +23,9 @@
 投稿先が分かっているときは、すべての修正が終わったあとに依頼範囲（要旨のみなら要旨関連項目、原稿全体なら全項目）を照合する。
 
 ```bash
-python <skill>/scripts/check_docx.py limits <原稿> --abstract-max 400 --main-max 6000 --refs-max 15 --figures-max 6 [--count half] [--abstract-only] --json
+python <skill>/scripts/check_docx.py limits <原稿> --abstract-max 400 --main-max 6000 --refs-max 15 --figures-max 6 [--count simple|half|words] [--abstract-only] --json
 ```
+（英文誌の語数上限は `--count words` を使う）
 
 1. **初回照合**: 数えられる項目（要旨・本文の字数、文献数、図表数）は `check_docx.py limits ... --json` に上限を渡して判定する（要旨のみの原稿は `--abstract-only` を付ける）。それ以外（略語定義、単位、句読点、見出し構成、文献様式・著者数、キーワード数、日付）は原稿を読んで判定する。
 2. **違反修正**: 表記・書式は直して一覧に載せる。字数超過など内容を削るものは改稿案（承認待ち）を示す。
