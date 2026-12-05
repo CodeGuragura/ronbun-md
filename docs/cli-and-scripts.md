@@ -65,7 +65,6 @@ python skills/ronbun-md/scripts/structured_io.py render-tracker rebuttal_tracker
 │   │   ├── citation-styles.md              # 参考文献の照合手順・様式
 │   │   ├── multi-pass.md                   # 念入りモード（別文脈での整合点検・最終検証）
 │   │   └── rebuttal-and-audit.md           # 査読回答書・管理メモ・統計チェック・投稿前監査
-│   ├── profiles/specialties/_template.md   # 診療科別モジュールの雛形
 │   └── scripts/
 │       ├── check_docx.py                   # 原稿点検・字数計測・差分・赤字解除・Word変更履歴
 │       ├── verify_citations.py             # 公式DB書誌照合・整形
