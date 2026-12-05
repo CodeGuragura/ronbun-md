@@ -1605,5 +1605,80 @@ class TestRedlineReadability(unittest.TestCase):
         self.assertEqual(show('50才男性。既応歴なし。', '50歳男性。既往歴なし。'), '50[-才-]{+歳+}男性。[-既応-]{+既往+}歴なし。')
 
 
+class TestDocxWithFiguresStaysOpenable(unittest.TestCase):
+    """図を含む原稿を書き出しても、Word で開ける XML のままであること。
+
+    Word は図の名前空間(a・pic・a14)を図の要素の中で宣言する。書き出しのときにその宣言を落とすと、
+    本文の検算は通るのに Word では開けないファイルになる。
+    """
+
+    FIG_DOC = f'''<?xml version="1.0" encoding="UTF-8"?>
+    <w:document {DOC_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14">
+      <w:body>
+        <w:p><w:r><w:rPr><w:color w:val="FF0000"/><w:u w:val="single"/></w:rPr><w:t>症例は50才、男性。</w:t></w:r></w:p>
+        <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+          <wp:extent cx="100" cy="100"/><wp:docPr id="1" name="図 1"/>
+          <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+              <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:nvPicPr><pic:cNvPr id="1" name="fig1.png"/><pic:cNvPicPr/></pic:nvPicPr>
+                <pic:blipFill><a:blip r:embed="rId4"><a:extLst><a:ext uri="{{28A0092B-C50C-407E-A947-70E740481C1C}}">
+                  <a14:useLocalDpi xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" val="0"/>
+                </a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm></pic:spPr>
+              </pic:pic>
+            </a:graphicData>
+          </a:graphic>
+        </wp:inline></w:drawing></w:r></w:p>
+        <w:p><w:r><w:t>第10病日に退院した。</w:t></w:r></w:p>
+      </w:body>
+    </w:document>'''
+
+    def _check_output(self, dst):
+        with zipfile.ZipFile(dst) as z:
+            xml = z.read('word/document.xml').decode('utf-8')
+        root = check_docx.ET.fromstring(xml.encode('utf-8'))  # 未宣言の接頭辞があればここで ParseError になる
+        a_ns = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
+        pic_ns = '{http://schemas.openxmlformats.org/drawingml/2006/picture}'
+        a14_ns = '{http://schemas.microsoft.com/office/drawing/2010/main}'
+        self.assertEqual(len(list(root.iter(f'{a_ns}blip'))), 1)
+        self.assertEqual(len(list(root.iter(f'{pic_ns}pic'))), 1)
+        self.assertEqual(len(list(root.iter(f'{a14_ns}useLocalDpi'))), 1)
+        # Word が必要とする元のルートの宣言も残っている
+        self.assertIn('mc:Ignorable="w14"', xml)
+        self.assertIn('xmlns:w14=', xml)
+        return root
+
+    def test_redline_keeps_figure_namespaces(self):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst, rev, notes = (Path(td) / n for n in ('in.docx', 'out.docx', 'rev.txt', 'notes.txt'))
+            make_docx(src, self.FIG_DOC)
+            rev.write_text('[0] 症例は50歳、男性。\n', encoding='utf-8')
+            notes.write_text('[0] 50才 → 50歳（用字の誤り）\n', encoding='utf-8')
+            with contextlib.redirect_stdout(io.StringIO()):
+                check_docx.cmd_redline(check_docx.build_parser().parse_args(
+                    ['redline', str(src), str(rev), str(dst), '--notes', str(notes)]))
+            root = self._check_output(dst)
+            first = list(root.iter(f'{check_docx.W}p'))[0]
+            self.assertEqual(check_docx.paragraph_plain(first), '症例は50歳、男性。')
+
+    def test_clean_keeps_figure_namespaces(self):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / 'in.docx', Path(td) / 'out.docx'
+            make_docx(src, self.FIG_DOC)
+            with contextlib.redirect_stdout(io.StringIO()):
+                check_docx.cmd_clean(check_docx.build_parser().parse_args(['clean', str(src), str(dst)]))
+            self._check_output(dst)
+
+    def test_broken_xml_is_never_written(self):
+        # 書き出す XML が読めないときは、ファイルを作らずに止まる(検算は文字しか見ないため、ここで止める)
+        check_docx.ET.register_namespace('w', check_docx.W_NS)
+        root = check_docx.ET.fromstring('<w:document xmlns:w="%s"><w:body/></w:document>' % check_docx.W_NS)
+        with self.assertRaises(ValueError):
+            check_docx.serialize_document(root, '<w:document xmlns:w="%s" mc:Ignorable="w14">' % check_docx.W_NS)
+
+
 if __name__ == '__main__':
     unittest.main()

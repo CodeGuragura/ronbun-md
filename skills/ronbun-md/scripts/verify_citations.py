@@ -40,9 +40,9 @@ from typing import Optional
 
 _MAILTO = os.environ.get('RONBUN_MD_MAILTO', '').strip()
 USER_AGENT = (
-    f'ronbun-md-citation-verifier/0.4.3 (https://github.com/CodeGuragura/ronbun-md; mailto:{_MAILTO})'
+    f'ronbun-md-citation-verifier/0.4.4 (https://github.com/CodeGuragura/ronbun-md; mailto:{_MAILTO})'
     if _MAILTO
-    else 'ronbun-md-citation-verifier/0.4.3 (https://github.com/CodeGuragura/ronbun-md)'
+    else 'ronbun-md-citation-verifier/0.4.4 (https://github.com/CodeGuragura/ronbun-md)'
 )
 TIMEOUT_SEC = 15
 PUBMED_MIN_INTERVAL = 0.36  # NCBI unauthenticated rate limit: <= 3 req/s

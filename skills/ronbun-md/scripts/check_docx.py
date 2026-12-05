@@ -1425,12 +1425,15 @@ def cmd_strip_md(args):
 def cmd_clean(args):
     if Path(args.src).resolve() == Path(args.dst).resolve():
         sys.exit('入力と同じパスには書き出せません(原本が壊れます)。別の出力ファイル名を指定してください。')
-    stats = {'cleared_both': 0, 'cleared_red_only': 0}
+    # 出力ファイルを作る前に本文を組み立てる(壊れた XML になる場合は、ファイルを書かずに止める)
+    with zipfile.ZipFile(args.src, 'r') as zin:
+        try:
+            doc_bytes, stats = clean_document_xml(zin.read('word/document.xml'), args.all_red)
+        except ValueError as e:
+            sys.exit(f'{e}。出力を中止します。')
     with zipfile.ZipFile(args.src, 'r') as zin, zipfile.ZipFile(args.dst, 'w', zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
-            if info.filename == 'word/document.xml':
-                data, stats = clean_document_xml(data, args.all_red)
+            data = doc_bytes if info.filename == 'word/document.xml' else zin.read(info.filename)
             zout.writestr(info, data, zipfile.ZIP_DEFLATED)
     print(
         f"cleared_red_underline_runs: {stats['cleared_both']} "
@@ -2109,13 +2112,38 @@ def parse_indexed_text(path: str) -> dict[int, str]:
 
 def serialize_document(root: ET.Element, original_xml: str) -> bytes:
     """ElementTree は未使用の名前空間宣言を落とすが、Word は mc:Ignorable が参照する宣言がないと開けない。
-    ルート要素の開始タグだけは元の文字列をそのまま使う。"""
+    そのためルート要素の開始タグは元の文字列を使う。
+
+    一方で ElementTree は、図の要素の中で宣言されていた名前空間(a・pic・a14 など)をルート要素へ移して書き出す。
+    元のルートにはその宣言がないので、ElementTree がルートに置いた宣言のうち元のルートにないものを足す
+    (足さないと接頭辞が未宣言になり、Word で開けないファイルになる)。
+    書き出す前に XML として読めることを確かめ、読めなければ ValueError を送出する。
+    """
     body = ET.tostring(root, encoding='unicode')
     orig_root = re.search(r'<w:document\b[^>]*>', original_xml)
     new_root = re.search(r'<w:document\b[^>]*>', body)
     if orig_root and new_root:
-        body = body[:new_root.start()] + orig_root.group(0) + body[new_root.end():]
-    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body).encode('utf-8')
+        ns_rx = re.compile(r'\sxmlns:([\w.\-]+)=(["\'])(.*?)\2', re.DOTALL)
+        tag = orig_root.group(0)
+        declared = {m.group(1): m.group(3) for m in ns_rx.finditer(tag)}
+        extra = []
+        for m in ns_rx.finditer(new_root.group(0)):
+            prefix, uri = m.group(1), m.group(3)
+            if prefix not in declared:
+                extra.append(f' xmlns:{prefix}="{uri}"')
+            elif declared[prefix] != uri:
+                # 同じ接頭辞が本文では別の名前空間を指している場合は、本文(書き出した内容)に合わせる
+                tag = re.sub(r'(\sxmlns:' + re.escape(prefix) + r'=)(["\']).*?\2',
+                             lambda x, uri=uri: f'{x.group(1)}"{uri}"', tag, count=1, flags=re.DOTALL)
+        if extra:
+            tag = tag[:-1].rstrip() + ''.join(extra) + '>'
+        body = body[:new_root.start()] + tag + body[new_root.end():]
+    data = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body).encode('utf-8')
+    try:
+        ET.fromstring(data)
+    except ET.ParseError as e:
+        raise ValueError(f'書き出す document.xml が XML として読めません({e})') from e
+    return data
 
 
 def find_scrub_leftovers(docx_path: str, words: list[str]) -> list[tuple[str, int, list[str]]]:
@@ -2236,12 +2264,23 @@ def cmd_redline(args):
             continue
         add_comments(idx, p_elems[idx], [], '', '')
     overrides = build_comment_parts(aux_parts, comments, args.author, date) if comments else {}
+    # 出力ファイルを作る前に、書き出す XML がすべて読めることを確かめる
+    # (本文の検算は文字だけを比べるので、XML が壊れていても通ってしまう。壊れたファイルは Word で開けない)
+    try:
+        doc_bytes = serialize_document(root, xml_bytes.decode('utf-8'))
+        for name, data in overrides.items():
+            try:
+                ET.fromstring(data)
+            except ET.ParseError as e:
+                raise ValueError(f'書き出す {name} が XML として読めません({e})') from e
+    except ValueError as e:
+        sys.exit(f'{e}。出力を中止します。')
 
     with zipfile.ZipFile(args.src, 'r') as zin, zipfile.ZipFile(args.dst, 'w', zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
             data = zin.read(info.filename)
             if info.filename == 'word/document.xml':
-                data = serialize_document(root, xml_bytes.decode('utf-8'))
+                data = doc_bytes
             elif info.filename in overrides:
                 data = overrides.pop(info.filename)
             zout.writestr(info, data, zipfile.ZIP_DEFLATED)
