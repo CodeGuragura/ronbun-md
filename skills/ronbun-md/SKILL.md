@@ -10,7 +10,7 @@ compatibility: >-
   and citation verification (PubMed/Crossref/J-STAGE/JaLC).
 metadata:
   author: CodeGuragura
-  version: "0.4.0"
+  version: "0.4.1"
 ---
 
 # ronbun-md
