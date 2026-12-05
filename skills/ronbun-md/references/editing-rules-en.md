@@ -32,7 +32,7 @@
 
 - **米語（US）vs 英語（UK）スペル**: `tumor/tumour`, `anemia/anaemia`, `edema/oedema`, `hemorrhage/haemorrhage`, `pediatric/paediatric`, `etiology/aetiology`, `esophagus/oesophagus`, `diarrhea/diarrhoea`, `leukemia/leukaemia`, `fetal/foetal`, `analyze/analyse`, `hematology/haematology`, `gynecology/gynaecology`, `orthopedic/orthopaedic`, `anesthesia/anaesthesia`, `hemoglobin/haemoglobin`, `cesarean/caesarean`, `ischemia/ischaemia`, `dyspnea/dyspnoea`（`check_docx.py lint` の `mix_en_us_uk` で自動検出）。
 - **P 値・数値・単位**: `P` / `p`、先頭ゼロ（`P = .04` [AMA] vs `p = 0.04` [ICMJE/Lancet]）は投稿規定または原稿内多数派に統一。数値と単位の間は半角空白（`50 mg`, `12.4 g/dL`）、`%` の前は空白なし（`45%`）。
-- **略語**: 定義のないまま使われている略語だけを、Abstract と Main Text それぞれの初出時に `full name (abbreviation)` で1回定義する（その節で1回しか出ない未定義の略語は、略語を作らず full name のみにする）。著者が書いた定義は書き換えず、繰り返さず、1回しか出ない略語でも削らない。広く通用する語（`CT`, `MRI`, `DNA`, `RNA`, `PCR`, `WHO`, `HIV`）や検査・単位記号は展開不要。
+- **略語**: 定義のないまま使われている略語だけを、Abstract と Main Text それぞれの初出時に `full name (abbreviation)` で1回定義する（その節で1回しか出ない未定義の略語は、略語を作らず full name のみにする）。著者が書いた定義は書き換えず、繰り返さず、1回しか出ない略語でも削らない。Abstract で定義済みの略語を Main Text の初出でもう一度定義したときは、報告の一覧のその項目に、Abstract と Main Text で別々に定義していること（投稿規定で不要なら戻すこと）を1回書き添える。広く通用する語（`CT`, `MRI`, `DNA`, `RNA`, `PCR`, `WHO`, `HIV`）や検査・単位記号は展開不要。
 
 ## C. 英文 AI 生成文に多い問題（区分1：冗長・曖昧なときだけ直す）
 
